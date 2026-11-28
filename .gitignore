@@ -1,0 +1,25 @@
+# Go
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.*
+go.work
+go.work.sum
+vendor/
+bin/
+dist/
+
+# Environment
+.env
+.env.*
+
+# Claude Code (local)
+.claude/settings.local.json
+CLAUDE.local.md
+
+# OS
+.DS_Store

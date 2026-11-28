@@ -88,7 +88,7 @@ func (c *Client) Update(_ context.Context, ref chat.MessageRef, content chat.Con
 	return fmt.Errorf("message %s/%s not found", ref.ChannelID, ref.TS)
 }
 
-func (c *Client) UserInfo(_ context.Context, userID string) (chat.User, error) {
+func (c *Client) GetUser(_ context.Context, userID string) (chat.User, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if u, ok := c.users[userID]; ok {
@@ -97,7 +97,7 @@ func (c *Client) UserInfo(_ context.Context, userID string) (chat.User, error) {
 	return chat.User{ID: userID, Name: userID}, nil
 }
 
-// SetUser は UserInfo が返すユーザーを登録する。
+// SetUser は GetUser が返すユーザーを登録する。
 func (c *Client) SetUser(u chat.User) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

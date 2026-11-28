@@ -28,7 +28,7 @@ type Client interface {
 	Run(ctx context.Context, h Handler) error
 	Post(ctx context.Context, channelID, threadTS string, c Content) (MessageRef, error)
 	Update(ctx context.Context, ref MessageRef, c Content) error
-	UserInfo(ctx context.Context, userID string) (User, error)
+	GetUser(ctx context.Context, userID string) (User, error)
 }
 
 type Content struct {

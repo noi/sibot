@@ -1,0 +1,9 @@
+event: user.message
+data: {"type":"user.message","id":"sevt_01user","content":[{"type":"text","text":"Hi"}],"processed_at":"2026-11-28T10:00:00Z"}
+
+event: event_start
+data: {"type":"event_start","event":{"type":"agent.message","id":"sevt_05msg"}}
+
+event: event_delta
+data: {"type":"event_delta","event_id":"sevt_05msg","delta":{"type":"content_delta","index":0,"content":{"type":"text","text":"Hel"}}}
+

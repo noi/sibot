@@ -1,0 +1,9 @@
+event: user.message
+data: {"type":"user.message","id":"sevt_01user","content":[{"type":"text","text":"Hi"}],"processed_at":"2026-11-28T10:00:00Z"}
+
+event: agent.message
+data: {"type":"agent.message","id":"sevt_02msg","content":[{"type":"text","text":"Hello! "},{"type":"redacted"},{"type":"text","text":"How can I help?"}],"processed_at":"2026-11-28T10:00:01Z"}
+
+event: session.status_idle
+data: {"type":"session.status_idle","id":"sevt_02idle","stop_details":null,"stop_reason":{"type":"end_turn"},"processed_at":"2026-11-28T10:00:01Z"}
+

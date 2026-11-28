@@ -9,7 +9,7 @@ Mention the bot to start a session in a thread; replies in that thread continue 
 ```
 cmd/sibot/              subcommands: run / provision
 internal/client/agent/  Managed Agents interface and types (no SDK import)
-  anthropic/            implementation; the only place allowed to import anthropic-sdk-go
+  claude/               implementation; the only place allowed to import anthropic-sdk-go
   fake/                 in-memory implementation for tests
 internal/client/chat/   chat interface and types
   slack/                implementation; the only place allowed to import slack-go/slack

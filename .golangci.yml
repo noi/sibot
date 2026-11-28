@@ -1,0 +1,19 @@
+version: "2"
+
+linters:
+  enable:
+    - depguard
+  settings:
+    depguard:
+      rules:
+        # Managed Agents is in beta: keep SDK churn contained in the adapters.
+        no-sdk-outside-adapters:
+          files:
+            - "$all"
+            - "!**/internal/client/agent/anthropic/**"
+            - "!**/internal/client/chat/slack/**"
+          deny:
+            - pkg: github.com/anthropics/anthropic-sdk-go
+              desc: go through internal/client/agent
+            - pkg: github.com/slack-go/slack
+              desc: go through internal/client/chat

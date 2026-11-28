@@ -1,0 +1,18 @@
+event: agent.message
+data: {"type":"agent.message","id":"sevt_03old","content":[{"type":"text","text":"Answer to the previous question"}],"processed_at":"2026-11-28T09:59:59Z"}
+
+event: session.status_idle
+data: {"type":"session.status_idle","id":"sevt_03oldidle","stop_details":null,"stop_reason":{"type":"end_turn"},"processed_at":"2026-11-28T09:59:59Z"}
+
+event: user.message
+data: {"type":"user.message","id":"sevt_01user","content":[{"type":"text","text":"Next question"}],"processed_at":"2026-11-28T10:00:00Z"}
+
+event: session.status_running
+data: {"type":"session.status_running","id":"sevt_03run","processed_at":"2026-11-28T10:00:00Z"}
+
+event: agent.message
+data: {"type":"agent.message","id":"sevt_03msg","content":[{"type":"text","text":"Answer to the next question"}],"processed_at":"2026-11-28T10:00:01Z"}
+
+event: session.status_idle
+data: {"type":"session.status_idle","id":"sevt_03idle","stop_details":null,"stop_reason":{"type":"end_turn"},"processed_at":"2026-11-28T10:00:01Z"}
+

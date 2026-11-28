@@ -1,0 +1,111 @@
+package claude
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+
+	"github.com/anthropics/anthropic-sdk-go/v2"
+	"github.com/anthropics/anthropic-sdk-go/v2/packages/param"
+
+	"github.com/noi/sibot/internal/client/agent"
+)
+
+// FindEnvironmentByName pages through every environment, since the API has
+// no name filter.
+func (c *Client) FindEnvironmentByName(ctx context.Context, name string) (agent.Environment, bool, error) {
+	it := c.sdk.Beta.Environments.ListAutoPaging(ctx, anthropic.BetaEnvironmentListParams{})
+	for it.Next() {
+		e := it.Current()
+		if e.Name == name {
+			return agent.Environment{ID: e.ID, Name: e.Name}, true, nil
+		}
+	}
+	if err := it.Err(); err != nil {
+		return agent.Environment{}, false, wrapErr("list environments", err)
+	}
+	return agent.Environment{}, false, nil
+}
+
+func (c *Client) CreateEnvironment(ctx context.Context, def agent.EnvironmentDef) (agent.Environment, error) {
+	p := anthropic.BetaEnvironmentNewParams{Name: def.Name}
+	if len(def.Config) > 0 {
+		p.Config = param.Override[anthropic.BetaEnvironmentNewParamsConfigUnion](def.Config)
+	}
+	e, err := c.sdk.Beta.Environments.New(ctx, p)
+	if err != nil {
+		return agent.Environment{}, wrapErr("create environment "+def.Name, err)
+	}
+	return agent.Environment{ID: e.ID, Name: e.Name}, nil
+}
+
+func (c *Client) CreateAgent(ctx context.Context, def agent.AgentDef) (agent.AgentRef, error) {
+	tools, err := toolset(def.Tools)
+	if err != nil {
+		return agent.AgentRef{}, err
+	}
+	p := anthropic.BetaAgentNewParams{
+		Name:  def.Name,
+		Model: anthropic.BetaManagedAgentsModelConfigParams{ID: def.Model},
+		Tools: []anthropic.BetaAgentNewParamsToolUnion{param.Override[anthropic.BetaAgentNewParamsToolUnion](tools)},
+	}
+	if def.System != "" {
+		p.System = param.NewOpt(def.System)
+	}
+	a, err := c.sdk.Beta.Agents.New(ctx, p)
+	if err != nil {
+		return agent.AgentRef{}, wrapErr("create agent "+def.Name, err)
+	}
+	return agent.AgentRef{ID: a.ID, Version: int(a.Version)}, nil
+}
+
+// UpdateAgent replaces the whole definition. It omits the version
+// precondition: provision is the only writer.
+func (c *Client) UpdateAgent(ctx context.Context, id string, def agent.AgentDef) (agent.AgentRef, error) {
+	tools, err := toolset(def.Tools)
+	if err != nil {
+		return agent.AgentRef{}, err
+	}
+	a, err := c.sdk.Beta.Agents.Update(ctx, id, anthropic.BetaAgentUpdateParams{
+		Name:  param.NewOpt(def.Name),
+		Model: anthropic.BetaManagedAgentsModelConfigParams{ID: def.Model},
+		// An empty string clears the prompt; omitting it would keep the old one.
+		System: param.NewOpt(def.System),
+		Tools:  []anthropic.BetaAgentUpdateParamsToolUnion{param.Override[anthropic.BetaAgentUpdateParamsToolUnion](tools)},
+	})
+	if err != nil {
+		return agent.AgentRef{}, wrapErr("update agent "+id, err)
+	}
+	return agent.AgentRef{ID: a.ID, Version: int(a.Version)}, nil
+}
+
+// toolset enables exactly the listed built-in tools. The JSON is built by hand
+// because the SDK has one Go type per tool name, which would leave no way to
+// pass a tool name added during the beta.
+func toolset(tools []agent.Tool) (json.RawMessage, error) {
+	type policy struct {
+		Type agent.ToolPermission `json:"type"`
+	}
+	type toolConfig struct {
+		Name             string `json:"name"`
+		Enabled          bool   `json:"enabled"`
+		PermissionPolicy policy `json:"permission_policy"`
+	}
+	configs := make([]toolConfig, 0, len(tools))
+	for _, t := range tools {
+		perm := t.Permission
+		if perm == "" {
+			perm = agent.AlwaysAllow
+		}
+		configs = append(configs, toolConfig{Name: t.Name, Enabled: true, PermissionPolicy: policy{perm}})
+	}
+	raw, err := json.Marshal(map[string]any{
+		"type":           "agent_toolset_20260401",
+		"default_config": map[string]bool{"enabled": false},
+		"configs":        configs,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("encode tools: %w", err)
+	}
+	return raw, nil
+}

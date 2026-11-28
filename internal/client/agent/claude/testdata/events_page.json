@@ -1,0 +1,8 @@
+{
+  "data": [
+    {"type":"user.message","id":"sevt_06user","content":[{"type":"text","text":"Hi"}],"processed_at":"2026-11-28T10:00:00Z"},
+    {"type":"agent.message","id":"sevt_06msg","content":[{"type":"text","text":"Hello!"}],"processed_at":"2026-11-28T10:00:01Z"},
+    {"type":"session.status_idle","id":"sevt_06idle","stop_details":null,"stop_reason":{"type":"budget_reached"},"processed_at":"2026-11-28T10:00:01Z"}
+  ],
+  "next_page": "page_2"
+}

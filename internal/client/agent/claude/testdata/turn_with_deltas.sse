@@ -1,0 +1,42 @@
+event: session.status_running
+data: {"type":"session.status_running","id":"sevt_01run","processed_at":"2026-11-28T10:00:00Z"}
+
+event: user.message
+data: {"type":"user.message","id":"sevt_01user","content":[{"type":"text","text":"Summarize the report"}],"processed_at":"2026-11-28T10:00:00Z"}
+
+event: span.model_request_start
+data: {"type":"span.model_request_start","id":"sevt_01req1","processed_at":"2026-11-28T10:00:01Z"}
+
+event: agent.tool_use
+data: {"type":"agent.tool_use","id":"sevt_01tool","name":"bash","input":{"command":"wc -l report.md"},"evaluated_permission":"allow","evaluation":{"type":"always_allow"},"processed_at":"2026-11-28T10:00:02Z"}
+
+event: span.model_request_end
+data: {"type":"span.model_request_end","id":"sevt_01req1end","is_error":false,"model_request_start_id":"sevt_01req1","model_usage":{"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"input_tokens":1200,"output_tokens":40},"processed_at":"2026-11-28T10:00:02Z"}
+
+event: agent.tool_result
+data: {"type":"agent.tool_result","id":"sevt_01toolres","tool_use_id":"sevt_01tool","is_error":false,"content":[{"type":"text","text":"42 report.md"}],"processed_at":"2026-11-28T10:00:03Z"}
+
+event: span.model_request_start
+data: {"type":"span.model_request_start","id":"sevt_01req2","processed_at":"2026-11-28T10:00:03Z"}
+
+event: event_start
+data: {"type":"event_start","event":{"type":"agent.message","id":"sevt_01msg"}}
+
+event: event_delta
+data: {"type":"event_delta","event_id":"sevt_01msg","delta":{"type":"content_delta","index":0,"content":{"type":"text","text":"Here is "}}}
+
+event: event_delta
+data: {"type":"event_delta","event_id":"sevt_01msg","delta":{"type":"content_delta","index":0,"content":{"type":"text","text":"the summary"}}}
+
+event: agent.message
+data: {"type":"agent.message","id":"sevt_01msg","content":[{"type":"text","text":"Here is the summary: 42 lines."}],"processed_at":"2026-11-28T10:00:05Z"}
+
+event: agent.future_thing
+data: {"type":"agent.future_thing","id":"sevt_01future","payload":{"x":1}}
+
+event: span.model_request_end
+data: {"type":"span.model_request_end","id":"sevt_01req2end","is_error":false,"model_request_start_id":"sevt_01req2","model_usage":{"cache_creation_input_tokens":0,"cache_read_input_tokens":1000,"input_tokens":300,"output_tokens":25},"processed_at":"2026-11-28T10:00:05Z"}
+
+event: session.status_idle
+data: {"type":"session.status_idle","id":"sevt_01idle","stop_details":null,"stop_reason":{"type":"end_turn"},"processed_at":"2026-11-28T10:00:05Z"}
+

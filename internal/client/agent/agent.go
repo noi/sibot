@@ -1,6 +1,6 @@
 // Package agent defines the interface to Managed Agents in the app's own terms.
 //
-// It must not import the SDK: the SDK-backed implementation lives in anthropic/,
+// It must not import the SDK: the SDK-backed implementation lives in claude/,
 // and an in-memory one for tests in fake/.
 package agent
 
@@ -25,7 +25,7 @@ type Client interface {
 	ArchiveSession(ctx context.Context, id SessionID) error
 	// RunTurn hides "open the stream, then send, collect deltas, reconcile with
 	// the final message, read the stop reason". The channel closes after
-	// TurnEnded or on error.
+	// TurnEnded or StreamFailed, or when ctx is done.
 	RunTurn(ctx context.Context, id SessionID, msg UserMessage) (<-chan Event, error)
 	Interrupt(ctx context.Context, id SessionID) error
 	ListEvents(ctx context.Context, id SessionID, cursor string) (Page[Event], error)
@@ -51,9 +51,12 @@ type CreateSessionInput struct {
 type SessionStatus string
 
 const (
-	StatusIdle     SessionStatus = "idle"
-	StatusRunning  SessionStatus = "running"
-	StatusArchived SessionStatus = "archived"
+	StatusIdle         SessionStatus = "idle"
+	StatusRunning      SessionStatus = "running"
+	StatusRescheduling SessionStatus = "rescheduling"
+	// StatusTerminated sessions accept no more turns.
+	StatusTerminated SessionStatus = "terminated"
+	StatusArchived   SessionStatus = "archived"
 )
 
 type Session struct {
@@ -132,17 +135,22 @@ type TurnEnded struct {
 	Usage  Usage
 }
 
+// StreamFailed is the last event of a turn whose stream broke before
+// TurnEnded. The turn may still be running on the server.
+type StreamFailed struct{ Err error }
+
 type Unknown struct {
 	Type string
 	Raw  json.RawMessage
 }
 
-func (TextDelta) isEvent()   {}
-func (MessageDone) isEvent() {}
-func (ToolUse) isEvent()     {}
-func (ToolResult) isEvent()  {}
-func (TurnEnded) isEvent()   {}
-func (Unknown) isEvent()     {}
+func (TextDelta) isEvent()    {}
+func (MessageDone) isEvent()  {}
+func (ToolUse) isEvent()      {}
+func (ToolResult) isEvent()   {}
+func (TurnEnded) isEvent()    {}
+func (StreamFailed) isEvent() {}
+func (Unknown) isEvent()      {}
 
 type StopReason string
 

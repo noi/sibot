@@ -1,0 +1,9 @@
+event: user.message
+data: {"type":"user.message","id":"sevt_01user","content":[{"type":"text","text":"Install deps"}],"processed_at":"2026-11-28T10:00:00Z"}
+
+event: agent.tool_use
+data: {"type":"agent.tool_use","id":"sevt_04tool","name":"bash","input":{"command":"pip install -r requirements.txt"},"evaluated_permission":"ask","evaluation":{"type":"always_ask"},"processed_at":"2026-11-28T10:00:01Z"}
+
+event: session.status_idle
+data: {"type":"session.status_idle","id":"sevt_04idle","stop_details":null,"stop_reason":{"type":"requires_action","event_ids":["sevt_04tool"]},"processed_at":"2026-11-28T10:00:01Z"}
+

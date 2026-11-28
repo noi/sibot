@@ -1,5 +1,5 @@
-// Package fake は agent.Client と agent.Provisioner のメモリ上の実装。
-// bot/ や provision/ のテストで、API キーなしに使う。
+// Package fake is an in-memory agent.Client and agent.Provisioner, so tests
+// of bot/ and provision/ run without an API key.
 package fake
 
 import (
@@ -16,10 +16,9 @@ var (
 	_ agent.Provisioner = (*Client)(nil)
 )
 
-// Responder は1ターン分のイベントを返す。nil なら Echo を使う。
+// Responder scripts one turn. A nil Responder means Echo.
 type Responder func(id agent.SessionID, msg agent.UserMessage) []agent.Event
 
-// Echo は受け取った本文をそのまま返すターンを作る。
 func Echo(_ agent.SessionID, msg agent.UserMessage) []agent.Event {
 	return []agent.Event{
 		agent.TextDelta{MessageID: "m", Text: msg.Text},
@@ -42,8 +41,8 @@ type Client struct {
 	events       map[agent.SessionID][]agent.Event
 	turns        []Turn
 	interrupts   []agent.SessionID
-	environments map[string]agent.Environment // 名前で引く
-	agents       map[string]agent.AgentDef    // ID → 最新の定義
+	environments map[string]agent.Environment // by name
+	agents       map[string]agent.AgentDef
 	versions     map[string]int
 }
 
@@ -143,7 +142,7 @@ func (c *Client) Interrupt(_ context.Context, id agent.SessionID) error {
 	return nil
 }
 
-// ListEvents はページ分けせず、そのセッションの全イベントを1ページで返す。
+// ListEvents returns every event in a single page.
 func (c *Client) ListEvents(_ context.Context, id agent.SessionID, _ string) (agent.Page[agent.Event], error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -160,7 +159,7 @@ func (c *Client) FindEnvironmentByName(_ context.Context, name string) (agent.En
 	return e, ok, nil
 }
 
-// CreateEnvironment は本物と同じく、同じ名前があると失敗する。
+// CreateEnvironment fails on a duplicate name, as the real API does (409).
 func (c *Client) CreateEnvironment(_ context.Context, def agent.EnvironmentDef) (agent.Environment, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -192,21 +191,19 @@ func (c *Client) UpdateAgent(_ context.Context, id string, def agent.AgentDef) (
 	return agent.AgentRef{ID: id, Version: c.versions[id]}, nil
 }
 
-// Turns は送られたメッセージを順に返す。
 func (c *Client) Turns() []Turn {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return append([]Turn(nil), c.turns...)
 }
 
-// Interrupts は Interrupt されたセッションを順に返す。
 func (c *Client) Interrupts() []agent.SessionID {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return append([]agent.SessionID(nil), c.interrupts...)
 }
 
-// AgentCount は作られたエージェントの数を返す（重複作成の検出用）。
+// AgentCount lets provision tests catch duplicate agents.
 func (c *Client) AgentCount() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()

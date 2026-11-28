@@ -1,5 +1,5 @@
-// Package fake は chat.Client のメモリ上の実装。
-// Deliver で受信メッセージを差し込み、Messages で投稿・更新の結果を確かめる。
+// Package fake is an in-memory chat.Client for tests.
+// Inject inbound messages with Deliver and inspect what was posted with Messages.
 package fake
 
 import (
@@ -13,12 +13,11 @@ import (
 
 var _ chat.Client = (*Client)(nil)
 
-// Message は投稿されたメッセージの最新の状態。
 type Message struct {
 	Ref      chat.MessageRef
 	ThreadTS string
 	Content  chat.Content
-	Updates  int // Update された回数
+	Updates  int
 }
 
 type Client struct {
@@ -37,8 +36,7 @@ func New() *Client {
 	}
 }
 
-// Run は ctx が終わるまで、Deliver されたメッセージを h に渡す。
-// 本物と同じく、h は1件ごとに goroutine で呼ぶ。
+// Run calls h in its own goroutine per message, as the real client does.
 func (c *Client) Run(ctx context.Context, h chat.Handler) error {
 	var wg sync.WaitGroup
 	defer wg.Wait()
@@ -56,7 +54,7 @@ func (c *Client) Run(ctx context.Context, h chat.Handler) error {
 	}
 }
 
-// Deliver は受信メッセージを1件差し込む。Run が受け取るまで待つ。
+// Deliver blocks until Run picks the message up.
 func (c *Client) Deliver(ctx context.Context, m chat.Inbound) error {
 	select {
 	case c.inbox <- m:
@@ -97,14 +95,12 @@ func (c *Client) GetUser(_ context.Context, userID string) (chat.User, error) {
 	return chat.User{ID: userID, Name: userID}, nil
 }
 
-// SetUser は GetUser が返すユーザーを登録する。
 func (c *Client) SetUser(u chat.User) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.users[u.ID] = u
 }
 
-// Messages は投稿されたメッセージを投稿順に返す。
 func (c *Client) Messages() []Message {
 	c.mu.Lock()
 	defer c.mu.Unlock()

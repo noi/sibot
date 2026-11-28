@@ -1,17 +1,16 @@
-// Package chat はチャットサービス（Slack）を呼ぶ層のインターフェースと自前の型を定義する。
+// Package chat defines the interface to the chat service (Slack) in the app's own terms.
 //
-// このパッケージは SDK を import しない。slack-go を使った実装は slack/ に、
-// テスト用のメモリ上の実装は fake/ に置く。
+// It must not import the SDK: the slack-go implementation lives in slack/,
+// and an in-memory one for tests in fake/.
 package chat
 
 import "context"
 
 type MessageRef struct{ ChannelID, TS string }
 
-// Inbound はボットに届いたメッセージ。ThreadTS が空ならスレッドの親メッセージ。
+// Inbound has an empty ThreadTS when the message is a thread's root.
 type Inbound struct{ EventID, TeamID, ChannelID, ThreadTS, TS, UserID, Text string }
 
-// RootTS は、このメッセージが属するスレッドの親の TS を返す。
 func (m Inbound) RootTS() string {
 	if m.ThreadTS != "" {
 		return m.ThreadTS
@@ -19,12 +18,12 @@ func (m Inbound) RootTS() string {
 	return m.TS
 }
 
-// Handler は受信したメッセージを処理する。実装は呼び出し元をすぐ返すことを期待してよい
-// （Slack への応答期限があるため、重い処理は Client 側が goroutine に回す）。
+// Handler may block: the Client acks the event before calling it, so Slack's
+// 3-second deadline doesn't apply here.
 type Handler func(ctx context.Context, m Inbound)
 
 type Client interface {
-	// Run は ctx が終わるまでメッセージを受信し、h に渡す。Socket Mode か Events API かは実装しだい。
+	// Run blocks until ctx is done. Whether it uses Socket Mode or the Events API is up to the implementation.
 	Run(ctx context.Context, h Handler) error
 	Post(ctx context.Context, channelID, threadTS string, c Content) (MessageRef, error)
 	Update(ctx context.Context, ref MessageRef, c Content) error
@@ -32,8 +31,8 @@ type Client interface {
 }
 
 type Content struct {
-	Markdown string // 標準の Markdown。mrkdwn への変換は実装側で行う
-	Footer   string // 「考え中…」や Console のトレースへのリンク
+	Markdown string // standard Markdown; the implementation converts it to mrkdwn
+	Footer   string // e.g. "thinking…" or a link to the Console trace
 }
 
 type User struct {

@@ -1,24 +1,24 @@
 # sibot
 
-sibot = **S**lack **I**ntelligence **Bot**。Slack から Claude Managed Agents と会話するボット。
+sibot = **S**lack **I**ntelligence **Bot**: a Slack bot that talks to Claude Managed Agents.
 
-ボットをメンションするとスレッドでセッションが始まり、同じスレッドでの返信は同じセッションの続きになる（1スレッド1セッション）。
+Mention the bot to start a session in a thread; replies in that thread continue the same session (one session per thread).
 
-## 構成
+## Layout
 
 ```
-cmd/sibot/              サブコマンド: run / provision
-internal/client/agent/  Managed Agents のインターフェースと自前の型（SDK を import しない）
-  anthropic/            実装。anthropic-sdk-go を使ってよいのはここだけ
-  fake/                 テスト用のメモリ上の実装
-internal/client/chat/   チャットのインターフェースと自前の型
-  slack/                実装。slack-go/slack を使ってよいのはここだけ
+cmd/sibot/              subcommands: run / provision
+internal/client/agent/  Managed Agents interface and types (no SDK import)
+  anthropic/            implementation; the only place allowed to import anthropic-sdk-go
+  fake/                 in-memory implementation for tests
+internal/client/chat/   chat interface and types
+  slack/                implementation; the only place allowed to import slack-go/slack
   fake/
 ```
 
-SDK の import はアダプタ以外では `.golangci.yml` の depguard で禁止している。
+The depguard rule in `.golangci.yml` enforces the import restriction.
 
-## 開発
+## Development
 
 ```sh
 go test ./...

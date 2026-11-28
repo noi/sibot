@@ -1,7 +1,4 @@
-// sibot は Slack から Claude Managed Agents と会話するボット。
-//
-//	sibot run        ボットを起動する（先に provision が必要）
-//	sibot provision  agents/ と environments/ の定義からエージェントと環境を作成・更新する
+// Command sibot is a Slack bot that talks to Claude Managed Agents.
 package main
 
 import (
@@ -13,8 +10,8 @@ import (
 const usage = `usage: sibot <command>
 
 commands:
-  run        ボットを起動する（先に sibot provision を実行しておく）
-  provision  エージェントと環境を作成・更新する
+  run        start the bot (run "sibot provision" first)
+  provision  create or update the agent and environment from agents/ and environments/
 `
 
 func main() {

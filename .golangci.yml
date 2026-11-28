@@ -1,0 +1,19 @@
+version: "2"
+
+linters:
+  enable:
+    - depguard
+  settings:
+    depguard:
+      rules:
+        # Managed Agents は beta なので、SDK の変更をアダプタだけで吸収する。
+        no-sdk-outside-adapters:
+          files:
+            - "$all"
+            - "!**/internal/client/agent/anthropic/**"
+            - "!**/internal/client/chat/slack/**"
+          deny:
+            - pkg: github.com/anthropics/anthropic-sdk-go
+              desc: internal/client/agent を経由してください
+            - pkg: github.com/slack-go/slack
+              desc: internal/client/chat を経由してください

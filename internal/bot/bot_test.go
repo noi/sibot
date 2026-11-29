@@ -69,7 +69,7 @@ type harness struct {
 	t      *testing.T
 	ag     *agentfake.Client
 	chat   *recChat
-	st     *store.Store
+	st     *store.BotStore
 	now    *clock
 	bot    *Bot
 	cancel context.CancelFunc
@@ -103,12 +103,12 @@ func newHarness(t *testing.T, opts ...func(*Config)) *harness {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	h := &harness{t: t, ag: agentfake.New(), chat: &recChat{Client: chatfake.New()}, st: st, now: now}
+	h := &harness{t: t, ag: agentfake.New(), chat: &recChat{Client: chatfake.New()}, st: st.Bot(""), now: now}
 	h.chat.SetUser(chat.User{ID: "U1", Name: "alice", DisplayName: "Alice"})
 	cfg := Config{
 		Agent:          h.ag,
 		Chat:           h.chat,
-		Store:          st,
+		Store:          h.st,
 		Channels:       map[string]Channel{channel: {Mode: ModeThread, Session: spec}},
 		IdleArchive:    72 * time.Hour,
 		SweepInterval:  time.Hour,
@@ -699,15 +699,15 @@ func TestShutdownMidTurn(t *testing.T) {
 // lostRace makes another process attach a session to the thread just before
 // the bot does.
 type lostRace struct {
-	*store.Store
+	*store.BotStore
 	other agent.SessionID
 }
 
 func (s lostRace) CreateThread(ctx context.Context, key store.ThreadKey, id agent.SessionID) (store.Thread, error) {
-	if _, err := s.Store.CreateThread(ctx, key, s.other); err != nil {
+	if _, err := s.BotStore.CreateThread(ctx, key, s.other); err != nil {
 		return store.Thread{}, err
 	}
-	return s.Store.CreateThread(ctx, key, id)
+	return s.BotStore.CreateThread(ctx, key, id)
 }
 
 func TestCreateThreadRace(t *testing.T) {
@@ -716,7 +716,7 @@ func TestCreateThreadRace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.bot.store = lostRace{Store: h.st, other: other.ID}
+	h.bot.store = lostRace{BotStore: h.st, other: other.ID}
 	h.start()
 	h.mention("hi")
 	h.idle()
@@ -783,7 +783,7 @@ func TestSweepPrunesEvents(t *testing.T) {
 func TestNewValidates(t *testing.T) {
 	base := func() Config {
 		return Config{
-			Agent: agentfake.New(), Chat: chatfake.New(), Store: &store.Store{},
+			Agent: agentfake.New(), Chat: chatfake.New(), Store: &store.BotStore{},
 			Channels:    map[string]Channel{channel: {Mode: ModeThread, Session: spec}},
 			IdleArchive: time.Hour,
 		}

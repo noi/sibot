@@ -15,7 +15,8 @@ internal/client/chat/   chat interface and types
   slack/                implementation; the only place allowed to import slack-go/slack
   fake/
 internal/bot/           thread mode: mention → session → streamed reply; idle archive
-internal/store/         SQLite state: thread ⇄ session, seen event IDs, provision results
+internal/store/         SQLite state: bots, thread ⇄ session, seen event IDs, provision results
+internal/secret/        seals the credentials kept in the database with the master key
 internal/provision/     reads the definition files and creates or updates the agent and environment
 internal/config/        config.yaml
 agents/assistant.md     the agent: settings in the front matter, system prompt in the body
@@ -56,6 +57,18 @@ thread_idle_archive: 72h
 ```
 
 Secrets come only from the environment: `ANTHROPIC_API_KEY`, `SLACK_BOT_TOKEN` and `SLACK_APP_TOKEN`.
+
+## Master key
+
+The credentials sibot keeps in its database (Slack tokens, GitHub App private keys) are sealed with AES-256-GCM under a master key that lives outside the database, so a copy of the database alone doesn't give them away. Each sealed value is bound to its bot and field, and carries the key's ID.
+
+sibot never makes the key itself: on a host whose disk doesn't survive a restart, a key made at startup would replace the old one and leave every stored credential unreadable. Make one once and keep it:
+
+```sh
+go run ./cmd/sibot keygen -o ~/.config/sibot/master.key   # a new file, mode 0600; never overwrites
+```
+
+Pass it as a file with `SIBOT_MASTER_KEY_FILE` (systemd `LoadCredential`, Docker and Kubernetes secrets are files), or, where a file can't be mounted, the key itself in `SIBOT_MASTER_KEY`. Setting both is an error. `sibot keygen` without `-o` prints a key instead.
 
 ## Running the bot
 

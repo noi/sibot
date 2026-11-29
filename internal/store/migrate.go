@@ -50,6 +50,92 @@ CREATE TABLE provisions (
 ALTER TABLE threads ADD COLUMN seen_ts TEXT NOT NULL DEFAULT '';
 DROP INDEX threads_by_channel;
 `,
+	// 3: many bots per process. Threads and seen events belong to a bot;
+	// the existing ones, from the single bot of config.yaml, get the empty
+	// bot ID.
+	`
+CREATE TABLE bots (
+	id                  TEXT    PRIMARY KEY,
+	name                TEXT    NOT NULL,
+	description         TEXT    NOT NULL DEFAULT '',
+	enabled             INTEGER NOT NULL DEFAULT 0,
+	-- Milliseconds; NULL inherits the global default.
+	thread_idle_archive INTEGER,
+	created_at          INTEGER NOT NULL,
+	updated_at          INTEGER NOT NULL,
+	deleted_at          INTEGER
+) STRICT;
+
+CREATE UNIQUE INDEX bots_by_name ON bots (name) WHERE deleted_at IS NULL;
+
+-- The tokens are sealed with the master key (internal/secret).
+CREATE TABLE bot_slack (
+	bot_id        TEXT    PRIMARY KEY REFERENCES bots (id),
+	bot_token     BLOB    NOT NULL,
+	app_token     BLOB    NOT NULL,
+	key_id        TEXT    NOT NULL,
+	team_id       TEXT    NOT NULL,
+	team_name     TEXT    NOT NULL,
+	team_domain   TEXT    NOT NULL,
+	bot_user_id   TEXT    NOT NULL,
+	bot_user_name TEXT    NOT NULL,
+	app_id        TEXT    NOT NULL,
+	updated_at    INTEGER NOT NULL
+) STRICT;
+
+-- Socket Mode spreads an app's events over its connections, so two bots
+-- with one app would each get a share of the other's messages.
+CREATE UNIQUE INDEX bot_slack_by_app ON bot_slack (app_id);
+
+CREATE TABLE bot_channels (
+	bot_id     TEXT NOT NULL REFERENCES bots (id),
+	channel_id TEXT NOT NULL,
+	name       TEXT NOT NULL DEFAULT '',
+	mode       TEXT NOT NULL DEFAULT 'thread',
+	PRIMARY KEY (bot_id, channel_id)
+) STRICT;
+
+CREATE TABLE bot_users (
+	bot_id  TEXT NOT NULL REFERENCES bots (id),
+	user_id TEXT NOT NULL,
+	name    TEXT NOT NULL DEFAULT '',
+	PRIMARY KEY (bot_id, user_id)
+) STRICT;
+
+CREATE TABLE settings (
+	key   TEXT PRIMARY KEY,
+	value TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE threads_v3 (
+	bot_id         TEXT    NOT NULL,
+	team_id        TEXT    NOT NULL,
+	channel_id     TEXT    NOT NULL,
+	root_ts        TEXT    NOT NULL,
+	session_id     TEXT    NOT NULL,
+	created_at     INTEGER NOT NULL,
+	last_active_at INTEGER NOT NULL,
+	archived_at    INTEGER,
+	seen_ts        TEXT    NOT NULL DEFAULT '',
+	PRIMARY KEY (bot_id, team_id, channel_id, root_ts)
+) STRICT;
+INSERT INTO threads_v3
+SELECT '', team_id, channel_id, root_ts, session_id, created_at, last_active_at, archived_at, seen_ts FROM threads;
+DROP TABLE threads;
+ALTER TABLE threads_v3 RENAME TO threads;
+CREATE INDEX threads_idle ON threads (bot_id, last_active_at) WHERE archived_at IS NULL;
+
+CREATE TABLE seen_events_v3 (
+	bot_id   TEXT    NOT NULL,
+	event_id TEXT    NOT NULL,
+	seen_at  INTEGER NOT NULL,
+	PRIMARY KEY (bot_id, event_id)
+) STRICT;
+INSERT INTO seen_events_v3 SELECT '', event_id, seen_at FROM seen_events;
+DROP TABLE seen_events;
+ALTER TABLE seen_events_v3 RENAME TO seen_events;
+CREATE INDEX seen_events_by_time ON seen_events (seen_at);
+`,
 }
 
 func migrate(ctx context.Context, db *sql.DB, migrations []string) error {

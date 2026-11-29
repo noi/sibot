@@ -79,9 +79,9 @@ func TestToInbound(t *testing.T) {
 		},
 		{fixture: "app_mention_edited", drop: true},
 		{fixture: "app_mention_from_bot", drop: true},
-		// Message events arrive while the app is subscribed to
-		// message.channels, but only a mention reaches the handler, also in
-		// a thread the bot answered in.
+		// An app set up with the old instructions is still subscribed to
+		// message.channels; only a mention reaches the handler, also in a
+		// thread the bot answered in.
 		{fixture: "message_thread_reply", drop: true},
 		{fixture: "message_thread_broadcast", drop: true},
 		{fixture: "message_unknown_thread", drop: true},

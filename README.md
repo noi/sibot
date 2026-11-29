@@ -93,12 +93,12 @@ Create the app in a sandbox workspace, not your company's. sibot receives events
    Install the app to get `SLACK_BOT_TOKEN` (`xoxb-…`). Reinstall after changing scopes.
 
    `conversations.replies`, `conversations.history` and `conversations.info` are Tier 3 methods for an app installed in its own workspace, `conversations.members` Tier 4. Slack limits the history methods much more tightly for apps distributed outside the Marketplace; sibot isn't meant to be distributed that way. The membership check pages through the linked channel's members and stops at the poster, so it costs one call per 1,000 members; a channel of over 20,000 is treated as one the poster isn't in. The bot doesn't ask for `mpim:read` or `im:read`, so it can't look at group DMs or DMs at all.
-3. **Event subscriptions** (Event Subscriptions → Subscribe to bot events): `app_mention` and `message.channels` (`message.groups` for private channels).
+3. **Event subscriptions** (Event Subscriptions → Subscribe to bot events): `app_mention` only. The bot doesn't need the `message.*` events: it reads the thread when it's mentioned. If an older setup subscribed to `message.channels` / `message.groups`, remove them; the bot drops those events, but Slack keeps sending it every channel message.
 4. Invite the bot to each channel it should answer in (`/invite @sibot`).
 
 Scopes and event subscriptions are configured separately: a scope only allows an event, it doesn't subscribe to it, and without the subscription Slack sends nothing. Likewise the two tokens come from different pages and aren't interchangeable; sibot checks their prefixes on startup.
 
-The bot answers only mentions, in a thread too. It ignores mentions from bots (including its own) and edits. DMs aren't supported yet. The `message.channels` / `message.groups` events are acked and dropped for now; the thread is read with `conversations.replies` instead.
+The bot answers only mentions, in a thread too. It ignores mentions from bots (including its own) and edits. DMs aren't supported yet. It isn't subscribed to any message events; when mentioned it reads the thread with `conversations.replies`, which is why it still needs `channels:history` / `groups:history`.
 
 ## Development
 

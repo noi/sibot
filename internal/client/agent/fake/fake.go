@@ -1,5 +1,5 @@
-// Package fake is an in-memory agent.Client and agent.Provisioner, so tests
-// of bot/ and provision/ run without an API key.
+// Package fake is an in-memory agent.Client and agent.Resources, so tests
+// of bot/, bots/ and provision/ run without an API key.
 package fake
 
 import (
@@ -13,8 +13,8 @@ import (
 )
 
 var (
-	_ agent.Client      = (*Client)(nil)
-	_ agent.Provisioner = (*Client)(nil)
+	_ agent.Client    = (*Client)(nil)
+	_ agent.Resources = (*Client)(nil)
 )
 
 // Responder scripts one turn. A nil Responder means Echo. It runs inside
@@ -43,19 +43,39 @@ type Client struct {
 	events         map[agent.SessionID][]agent.Event
 	turns          []Turn
 	interrupts     []agent.SessionID
-	environments   map[string]agent.Environment // by name
+	inputs         map[agent.SessionID]agent.CreateSessionInput
+	environments   map[string]agent.Environment // live ones, by name
+	envDefs        map[string]agent.EnvironmentDef
+	archivedEnvs   map[string]bool
 	agents         map[string]agent.AgentDef
 	versions       map[string]int
+	history        map[string][]agent.AgentVersion // newest first
+	archivedAgents map[string]bool
+	stores         map[string]agent.MemoryStoreDef
+	archivedStores map[string]bool
+	memories       map[string][]agent.Memory
 	provisionCalls []string
+	// failCreate makes the next create of this kind ("environment",
+	// "agent", "memory store") fail.
+	failCreate map[string]error
 }
 
 func New() *Client {
 	return &Client{
-		sessions:     map[agent.SessionID]agent.Session{},
-		events:       map[agent.SessionID][]agent.Event{},
-		environments: map[string]agent.Environment{},
-		agents:       map[string]agent.AgentDef{},
-		versions:     map[string]int{},
+		sessions:       map[agent.SessionID]agent.Session{},
+		events:         map[agent.SessionID][]agent.Event{},
+		inputs:         map[agent.SessionID]agent.CreateSessionInput{},
+		environments:   map[string]agent.Environment{},
+		envDefs:        map[string]agent.EnvironmentDef{},
+		archivedEnvs:   map[string]bool{},
+		agents:         map[string]agent.AgentDef{},
+		versions:       map[string]int{},
+		history:        map[string][]agent.AgentVersion{},
+		archivedAgents: map[string]bool{},
+		stores:         map[string]agent.MemoryStoreDef{},
+		archivedStores: map[string]bool{},
+		memories:       map[string][]agent.Memory{},
+		failCreate:     map[string]error{},
 	}
 }
 
@@ -76,7 +96,15 @@ func (c *Client) CreateSession(_ context.Context, in agent.CreateSessionInput) (
 		Metadata:      cloneMap(in.Metadata),
 	}
 	c.sessions[s.ID] = s
+	c.inputs[s.ID] = in
 	return s, nil
+}
+
+// SessionInput is what the session was created with.
+func (c *Client) SessionInput(id agent.SessionID) agent.CreateSessionInput {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.inputs[id]
 }
 
 func (c *Client) GetSession(_ context.Context, id agent.SessionID) (agent.Session, error) {
@@ -176,11 +204,15 @@ func (c *Client) CreateEnvironment(_ context.Context, def agent.EnvironmentDef) 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.provisionCalls = append(c.provisionCalls, "CreateEnvironment")
+	if err := c.takeFailure("environment"); err != nil {
+		return agent.Environment{}, err
+	}
 	if _, ok := c.environments[def.Name]; ok {
 		return agent.Environment{}, fmt.Errorf("environment %q already exists (409)", def.Name)
 	}
-	e := agent.Environment{ID: c.nextID("env"), Name: def.Name}
+	e := agent.Environment{ID: c.nextID("env"), Name: def.Name, Config: def.Config}
 	c.environments[def.Name] = e
+	c.envDefs[e.ID] = def
 	return e, nil
 }
 
@@ -197,10 +229,57 @@ func (c *Client) UpdateEnvironment(_ context.Context, id string, def agent.Envir
 		}
 		delete(c.environments, name)
 		e.Name = def.Name
+		if len(def.Config) > 0 {
+			e.Config = def.Config
+		}
 		c.environments[def.Name] = e
+		c.envDefs[id] = def
 		return e, nil
 	}
 	return agent.Environment{}, fmt.Errorf("environment %s: %w", id, agent.ErrNotFound)
+}
+
+func (c *Client) GetEnvironment(_ context.Context, id string) (agent.Environment, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, e := range c.environments {
+		if e.ID == id {
+			return e, nil
+		}
+	}
+	return agent.Environment{}, fmt.Errorf("environment %s: %w", id, agent.ErrNotFound)
+}
+
+// ArchiveEnvironment frees the name, as an archived environment doesn't
+// show in the list.
+func (c *Client) ArchiveEnvironment(_ context.Context, id string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for name, e := range c.environments {
+		if e.ID == id {
+			delete(c.environments, name)
+			c.archivedEnvs[id] = true
+			return nil
+		}
+	}
+	if c.archivedEnvs[id] {
+		return nil
+	}
+	return fmt.Errorf("environment %s: %w", id, agent.ErrNotFound)
+}
+
+// EnvironmentDef is what the environment was last created or updated with.
+func (c *Client) EnvironmentDef(id string) (agent.EnvironmentDef, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	def, ok := c.envDefs[id]
+	return def, ok
+}
+
+func (c *Client) EnvironmentArchived(id string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.archivedEnvs[id]
 }
 
 func (c *Client) FindAgentByName(_ context.Context, name string) (agent.AgentRef, bool, error) {
@@ -209,7 +288,7 @@ func (c *Client) FindAgentByName(_ context.Context, name string) (agent.AgentRef
 	c.provisionCalls = append(c.provisionCalls, "FindAgentByName")
 	var found []agent.AgentRef
 	for id, def := range c.agents {
-		if def.Name == name {
+		if def.Name == name && !c.archivedAgents[id] {
 			found = append(found, agent.AgentRef{ID: id, Version: c.versions[id]})
 		}
 	}
@@ -227,13 +306,17 @@ func (c *Client) CreateAgent(_ context.Context, def agent.AgentDef) (agent.Agent
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.provisionCalls = append(c.provisionCalls, "CreateAgent")
+	if err := c.takeFailure("agent"); err != nil {
+		return agent.AgentRef{}, err
+	}
 	id := c.nextID("agent")
 	c.agents[id] = def
 	c.versions[id] = 1
+	c.history[id] = []agent.AgentVersion{toVersion(1, def)}
 	return agent.AgentRef{ID: id, Version: 1}, nil
 }
 
-func (c *Client) UpdateAgent(_ context.Context, id string, def agent.AgentDef) (agent.AgentRef, error) {
+func (c *Client) UpdateAgent(_ context.Context, id string, def agent.AgentDef, base int) (agent.AgentRef, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.provisionCalls = append(c.provisionCalls, "UpdateAgent")
@@ -241,13 +324,148 @@ func (c *Client) UpdateAgent(_ context.Context, id string, def agent.AgentDef) (
 	if !ok {
 		return agent.AgentRef{}, fmt.Errorf("agent %s: %w", id, agent.ErrNotFound)
 	}
+	if base > 0 && base != c.versions[id] {
+		return agent.AgentRef{}, fmt.Errorf("agent %s is at version %d, not %d: %w", id, c.versions[id], base, agent.ErrConflict)
+	}
 	// Like the API, an update that changes nothing makes no new version.
 	if reflect.DeepEqual(cur, def) {
 		return agent.AgentRef{ID: id, Version: c.versions[id]}, nil
 	}
+	return c.newVersionLocked(id, def), nil
+}
+
+func (c *Client) newVersionLocked(id string, def agent.AgentDef) agent.AgentRef {
 	c.agents[id] = def
 	c.versions[id]++
-	return agent.AgentRef{ID: id, Version: c.versions[id]}, nil
+	c.history[id] = append([]agent.AgentVersion{toVersion(c.versions[id], def)}, c.history[id]...)
+	return agent.AgentRef{ID: id, Version: c.versions[id]}
+}
+
+// EditOutside makes a new version of the agent as someone editing it in the
+// Console would.
+func (c *Client) EditOutside(id string, edit func(*agent.AgentDef)) agent.AgentRef {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	def := c.agents[id]
+	def.Tools = append([]agent.Tool(nil), def.Tools...)
+	edit(&def)
+	return c.newVersionLocked(id, def)
+}
+
+func toVersion(v int, def agent.AgentDef) agent.AgentVersion {
+	out := agent.AgentVersion{Version: v, Model: def.Model, System: def.System}
+	for _, t := range def.Tools {
+		out.Tools = append(out.Tools, t.Name)
+	}
+	return out
+}
+
+func (c *Client) ListAgentVersions(_ context.Context, id string) ([]agent.AgentVersion, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	h, ok := c.history[id]
+	if !ok {
+		return nil, fmt.Errorf("agent %s: %w", id, agent.ErrNotFound)
+	}
+	return append([]agent.AgentVersion(nil), h...), nil
+}
+
+func (c *Client) ArchiveAgent(_ context.Context, id string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, ok := c.agents[id]; !ok {
+		return fmt.Errorf("agent %s: %w", id, agent.ErrNotFound)
+	}
+	c.archivedAgents[id] = true
+	return nil
+}
+
+func (c *Client) AgentArchived(id string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.archivedAgents[id]
+}
+
+func (c *Client) FindMemoryStoreByName(_ context.Context, name string) (agent.MemoryStore, bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for id, def := range c.stores {
+		if def.Name == name && !c.archivedStores[id] {
+			return agent.MemoryStore{ID: id, Name: name}, true, nil
+		}
+	}
+	return agent.MemoryStore{}, false, nil
+}
+
+func (c *Client) CreateMemoryStore(_ context.Context, def agent.MemoryStoreDef) (agent.MemoryStore, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.takeFailure("memory store"); err != nil {
+		return agent.MemoryStore{}, err
+	}
+	id := c.nextID("memstore")
+	c.stores[id] = def
+	return agent.MemoryStore{ID: id, Name: def.Name}, nil
+}
+
+func (c *Client) ArchiveMemoryStore(_ context.Context, id string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, ok := c.stores[id]; !ok {
+		return fmt.Errorf("memory store %s: %w", id, agent.ErrNotFound)
+	}
+	c.archivedStores[id] = true
+	return nil
+}
+
+func (c *Client) DeleteMemoryStore(_ context.Context, id string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, ok := c.stores[id]; !ok {
+		return fmt.Errorf("memory store %s: %w", id, agent.ErrNotFound)
+	}
+	delete(c.stores, id)
+	delete(c.memories, id)
+	return nil
+}
+
+func (c *Client) ListMemories(_ context.Context, storeID string) ([]agent.Memory, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, ok := c.stores[storeID]; !ok {
+		return nil, fmt.Errorf("memory store %s: %w", storeID, agent.ErrNotFound)
+	}
+	return append([]agent.Memory(nil), c.memories[storeID]...), nil
+}
+
+// SetMemories sets what ListMemories returns for the store.
+func (c *Client) SetMemories(storeID string, ms []agent.Memory) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.memories[storeID] = ms
+}
+
+// MemoryStore reports the store's definition and whether it is archived;
+// ok is false once it is deleted.
+func (c *Client) MemoryStore(id string) (def agent.MemoryStoreDef, archived, ok bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	def, ok = c.stores[id]
+	return def, c.archivedStores[id], ok
+}
+
+// FailNextCreate makes the next create of kind ("environment", "agent" or
+// "memory store") fail with err.
+func (c *Client) FailNextCreate(kind string, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.failCreate[kind] = err
+}
+
+func (c *Client) takeFailure(kind string) error {
+	err := c.failCreate[kind]
+	delete(c.failCreate, kind)
+	return err
 }
 
 // SetSessionStatus changes a session's status as the server would, e.g. to

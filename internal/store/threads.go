@@ -158,24 +158,35 @@ func (b *BotStore) updateThread(ctx context.Context, op string, key ThreadKey, q
 // idle (the bot's thread_idle_archive), least recently active first.
 func (b *BotStore) ListIdleThreads(ctx context.Context, idle time.Duration) ([]Thread, error) {
 	cutoff := b.s.now().Add(-idle).UnixMilli()
-	rows, err := b.s.db.QueryContext(ctx, `
+	return b.listThreads(ctx, "list idle threads", `
 SELECT team_id, channel_id, root_ts, session_id, created_at, last_active_at, archived_at, seen_ts
 FROM threads WHERE bot_id = ? AND archived_at IS NULL AND last_active_at <= ?
 ORDER BY last_active_at`, b.id, cutoff)
+}
+
+// ListActiveThreads returns the bot's threads whose session isn't archived.
+func (b *BotStore) ListActiveThreads(ctx context.Context) ([]Thread, error) {
+	return b.listThreads(ctx, "list active threads", `
+SELECT team_id, channel_id, root_ts, session_id, created_at, last_active_at, archived_at, seen_ts
+FROM threads WHERE bot_id = ? AND archived_at IS NULL ORDER BY last_active_at`, b.id)
+}
+
+func (b *BotStore) listThreads(ctx context.Context, op, query string, args ...any) ([]Thread, error) {
+	rows, err := b.s.db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("store: list idle threads: %w", err)
+		return nil, fmt.Errorf("store: %s: %w", op, err)
 	}
 	defer func() { _ = rows.Close() }()
 	var out []Thread
 	for rows.Next() {
 		t, err := scanThread(rows)
 		if err != nil {
-			return nil, fmt.Errorf("store: list idle threads: %w", err)
+			return nil, fmt.Errorf("store: %s: %w", op, err)
 		}
 		out = append(out, t)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("store: list idle threads: %w", err)
+		return nil, fmt.Errorf("store: %s: %w", op, err)
 	}
 	return out, nil
 }

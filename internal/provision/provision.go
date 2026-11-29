@@ -128,7 +128,7 @@ func applyAgent(ctx context.Context, api agent.Provisioner, def agent.AgentDef, 
 		if prev.AgentHash == hash {
 			return Unchanged, prev.Agent, nil
 		}
-		ref, err := api.UpdateAgent(ctx, prev.Agent.ID, def)
+		ref, err := api.UpdateAgent(ctx, prev.Agent.ID, def, 0)
 		if err != nil {
 			return "", agent.AgentRef{}, err
 		}
@@ -147,7 +147,7 @@ func applyAgent(ctx context.Context, api agent.Provisioner, def agent.AgentDef, 
 	}
 	// An update identical to the current version makes no new version, so
 	// this costs nothing when the agent already matches.
-	ref, err := api.UpdateAgent(ctx, found.ID, def)
+	ref, err := api.UpdateAgent(ctx, found.ID, def, 0)
 	if err != nil {
 		return "", agent.AgentRef{}, err
 	}

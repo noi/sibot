@@ -51,9 +51,11 @@ type Channel struct {
 }
 
 type SessionSpec struct {
-	Agent         agent.AgentRef
-	EnvironmentID string
-	MemoryStoreID string // empty for none
+	Agent              agent.AgentRef
+	EnvironmentID      string
+	MemoryStoreID      string // empty for none
+	MemoryAccess       agent.MemoryAccess
+	MemoryInstructions string
 }
 
 const (

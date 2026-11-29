@@ -74,10 +74,10 @@ func TestProvisioner(t *testing.T) {
 	}
 
 	ref, _ := c.CreateAgent(ctx, agent.AgentDef{Name: "assistant"})
-	if same, _ := c.UpdateAgent(ctx, ref.ID, agent.AgentDef{Name: "assistant"}); same != ref {
+	if same, _ := c.UpdateAgent(ctx, ref.ID, agent.AgentDef{Name: "assistant"}, 0); same != ref {
 		t.Errorf("no-op UpdateAgent = %+v, want %+v", same, ref)
 	}
-	ref2, err := c.UpdateAgent(ctx, ref.ID, agent.AgentDef{Name: "assistant", System: "new"})
+	ref2, err := c.UpdateAgent(ctx, ref.ID, agent.AgentDef{Name: "assistant", System: "new"}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +100,7 @@ func TestUpdateEnvironment(t *testing.T) {
 		t.Error("renaming onto an existing name succeeded")
 	}
 	got, err := c.UpdateEnvironment(ctx, env.ID, agent.EnvironmentDef{Name: "c"})
-	if err != nil || got != (agent.Environment{ID: env.ID, Name: "c"}) {
+	if err != nil || got.ID != env.ID || got.Name != "c" {
 		t.Fatalf("UpdateEnvironment = %+v, %v", got, err)
 	}
 	if found, ok, _ := c.FindEnvironmentByName(ctx, "c"); !ok || found.ID != env.ID {
@@ -121,7 +121,7 @@ func TestFindAgentByName(t *testing.T) {
 		t.Errorf("empty: ok = %v, err = %v", ok, err)
 	}
 	ref, _ := c.CreateAgent(ctx, agent.AgentDef{Name: "a"})
-	ref, _ = c.UpdateAgent(ctx, ref.ID, agent.AgentDef{Name: "a", Model: "m"})
+	ref, _ = c.UpdateAgent(ctx, ref.ID, agent.AgentDef{Name: "a", Model: "m"}, 0)
 	if got, ok, err := c.FindAgentByName(ctx, "a"); !ok || err != nil || got != ref {
 		t.Errorf("FindAgentByName = %+v, %v, %v; want %+v", got, ok, err, ref)
 	}

@@ -300,3 +300,68 @@ func TestExclusive(t *testing.T) {
 	}
 	_ = b.Close()
 }
+
+func TestBotResources(t *testing.T) {
+	ctx := context.Background()
+	s, _ := openWithKey(t)
+	a, _ := s.CreateBot(ctx, Bot{ID: NewBotID(), Name: "alpha"})
+	if a.Memory.Access != "read_write" {
+		t.Errorf("new bot's memory access = %q", a.Memory.Access)
+	}
+
+	if err := s.SaveResources(ctx, a.ID, "", "env_1", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveResources(ctx, a.ID, "agent_1", "", "memstore_1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetPinnedVersion(ctx, a.ID, 3); err != nil {
+		t.Fatal(err)
+	}
+	m := MemorySettings{Enabled: true, Access: "read_only", Instructions: "notes"}
+	if err := s.SetMemory(ctx, a.ID, m); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := s.GetBot(ctx, a.ID)
+	if got.AgentID != "agent_1" || got.EnvironmentID != "env_1" || got.MemoryStoreID != "memstore_1" || got.PinnedVersion != 3 || got.Memory != m {
+		t.Errorf("bot = %+v", got)
+	}
+	// UpdateBot leaves them alone.
+	got.Name = "renamed"
+	if err := s.UpdateBot(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := s.GetBot(ctx, a.ID); again.AgentID != "agent_1" || again.PinnedVersion != 3 {
+		t.Errorf("after UpdateBot: %+v", again)
+	}
+	if err := s.SetPinnedVersion(ctx, a.ID, 0); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := s.GetBot(ctx, a.ID); again.PinnedVersion != 0 {
+		t.Errorf("unpinned: %d", again.PinnedVersion)
+	}
+	if err := s.SetMemory(ctx, a.ID, MemorySettings{Access: "write"}); err == nil {
+		t.Error("bad access: no error")
+	}
+
+	if err := s.RecordAgentVersion(ctx, a.ID, AgentVersion{Version: 1, Summary: "created", FixedVersion: 1}); err != nil {
+		t.Fatal(err)
+	}
+	vs, err := s.ListAgentVersions(ctx, a.ID)
+	if err != nil || len(vs) != 1 || vs[1].Summary != "created" || vs[1].FixedVersion != 1 {
+		t.Errorf("ListAgentVersions = %+v, %v", vs, err)
+	}
+
+	bs := s.Bot(a.ID)
+	if _, err := bs.CreateThread(ctx, key("1.1"), "sess_1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bs.CreateThread(ctx, key("1.2"), "sess_2"); err != nil {
+		t.Fatal(err)
+	}
+	_ = bs.MarkThreadArchived(ctx, key("1.2"))
+	active, err := bs.ListActiveThreads(ctx)
+	if err != nil || len(active) != 1 || active[0].SessionID != "sess_1" {
+		t.Errorf("ListActiveThreads = %+v, %v", active, err)
+	}
+}

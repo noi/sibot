@@ -29,7 +29,10 @@ func (c *Client) FindEnvironmentByName(ctx context.Context, name string) (agent.
 }
 
 func (c *Client) CreateEnvironment(ctx context.Context, def agent.EnvironmentDef) (agent.Environment, error) {
-	p := anthropic.BetaEnvironmentNewParams{Name: def.Name}
+	p := anthropic.BetaEnvironmentNewParams{Name: def.Name, Metadata: def.Metadata}
+	if def.Description != "" {
+		p.Description = param.NewOpt(def.Description)
+	}
 	if len(def.Config) > 0 {
 		p.Config = param.Override[anthropic.BetaEnvironmentNewParamsConfigUnion](def.Config)
 	}
@@ -41,7 +44,10 @@ func (c *Client) CreateEnvironment(ctx context.Context, def agent.EnvironmentDef
 }
 
 func (c *Client) UpdateEnvironment(ctx context.Context, id string, def agent.EnvironmentDef) (agent.Environment, error) {
-	p := anthropic.BetaEnvironmentUpdateParams{Name: param.NewOpt(def.Name)}
+	p := anthropic.BetaEnvironmentUpdateParams{Name: param.NewOpt(def.Name), Metadata: def.Metadata}
+	if def.Description != "" {
+		p.Description = param.NewOpt(def.Description)
+	}
 	if len(def.Config) > 0 {
 		p.Config = param.Override[anthropic.BetaEnvironmentUpdateParamsConfigUnion](def.Config)
 	}
@@ -86,9 +92,13 @@ func (c *Client) CreateAgent(ctx context.Context, def agent.AgentDef) (agent.Age
 		return agent.AgentRef{}, err
 	}
 	p := anthropic.BetaAgentNewParams{
-		Name:  def.Name,
-		Model: anthropic.BetaManagedAgentsModelConfigParams{ID: def.Model},
-		Tools: []anthropic.BetaAgentNewParamsToolUnion{param.Override[anthropic.BetaAgentNewParamsToolUnion](tools)},
+		Name:     def.Name,
+		Metadata: def.Metadata,
+		Model:    anthropic.BetaManagedAgentsModelConfigParams{ID: def.Model},
+		Tools:    []anthropic.BetaAgentNewParamsToolUnion{param.Override[anthropic.BetaAgentNewParamsToolUnion](tools)},
+	}
+	if def.Description != "" {
+		p.Description = param.NewOpt(def.Description)
 	}
 	if def.System != "" {
 		p.System = param.NewOpt(def.System)
@@ -100,25 +110,34 @@ func (c *Client) CreateAgent(ctx context.Context, def agent.AgentDef) (agent.Age
 	return agent.AgentRef{ID: a.ID, Version: int(a.Version)}, nil
 }
 
-// UpdateAgent replaces the whole definition. It omits the version
-// precondition: provision is the only writer.
-func (c *Client) UpdateAgent(ctx context.Context, id string, def agent.AgentDef) (agent.AgentRef, error) {
+// UpdateAgent replaces the whole definition.
+func (c *Client) UpdateAgent(ctx context.Context, id string, def agent.AgentDef, base int) (agent.AgentRef, error) {
 	tools, err := toolset(def.Tools)
 	if err != nil {
 		return agent.AgentRef{}, err
 	}
-	a, err := c.sdk.Beta.Agents.Update(ctx, id, anthropic.BetaAgentUpdateParams{
-		Name:  param.NewOpt(def.Name),
-		Model: anthropic.BetaManagedAgentsModelConfigParams{ID: def.Model},
+	p := anthropic.BetaAgentUpdateParams{
+		Name:     param.NewOpt(def.Name),
+		Metadata: def.Metadata,
+		Model:    anthropic.BetaManagedAgentsModelConfigParams{ID: def.Model},
 		// An empty string clears the prompt; omitting it would keep the old one.
 		System: param.NewOpt(def.System),
 		Tools:  []anthropic.BetaAgentUpdateParamsToolUnion{param.Override[anthropic.BetaAgentUpdateParamsToolUnion](tools)},
-	})
+	}
+	if def.Description != "" {
+		p.Description = param.NewOpt(def.Description)
+	}
+	if base > 0 {
+		p.Version = param.NewOpt(int64(base))
+	}
+	a, err := c.sdk.Beta.Agents.Update(ctx, id, p)
 	if err != nil {
 		return agent.AgentRef{}, wrapErr("update agent "+id, err)
 	}
 	return agent.AgentRef{ID: a.ID, Version: int(a.Version)}, nil
 }
+
+const toolsetType = "agent_toolset_20260401"
 
 // toolset enables exactly the listed built-in tools. The JSON is built by hand
 // because the SDK has one Go type per tool name, which would leave no way to
@@ -141,7 +160,7 @@ func toolset(tools []agent.Tool) (json.RawMessage, error) {
 		configs = append(configs, toolConfig{Name: t.Name, Enabled: true, PermissionPolicy: policy{perm}})
 	}
 	raw, err := json.Marshal(map[string]any{
-		"type":           "agent_toolset_20260401",
+		"type":           toolsetType,
 		"default_config": map[string]bool{"enabled": false},
 		"configs":        configs,
 	})

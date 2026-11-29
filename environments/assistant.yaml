@@ -9,8 +9,13 @@ name: sibot-assistant
 config:
   type: cloud
   networking:
-    # Under `limited` networking, allowed_hosts also restricts web_fetch and
-    # web_search, which would leave a general assistant unable to browse.
-    # The sandbox holds no secrets. The API defaults to unrestricted too, but
-    # spelling it out keeps the choice visible.
-    type: unrestricted
+    # Closed by default; open hosts one at a time as a need comes up.
+    # Bare hostnames only (no scheme, port or path); `example.com` matches
+    # exactly, `*.example.com` covers subdomains. These hosts also bound
+    # web_fetch and web_search, which return nothing without any.
+    type: limited
+    allowed_hosts: []
+    # Adds a fixed list of registries (PyPI, npm, GitHub, apt, ...) for the
+    # sandbox only, not for the web tools. Must be true to use `packages`.
+    allow_package_managers: false
+    allow_mcp_servers: false

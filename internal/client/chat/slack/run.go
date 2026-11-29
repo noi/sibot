@@ -14,9 +14,10 @@ import (
 	"github.com/noi/sibot/internal/client/chat"
 )
 
-// Run connects over Socket Mode and calls h for each app_mention. Message
-// events, which an app subscribed to message.channels also gets, are acked
-// and dropped: the bot reads a thread with ListReplies when it is mentioned.
+// Run connects over Socket Mode and calls h for each app_mention; the bot
+// reads a thread with ListReplies when it is mentioned. Any other event is
+// acked and dropped, because an app set up before the bot stopped
+// subscribing to message.channels / message.groups still receives them.
 //
 // Every envelope is acked as soon as it arrives, before any filtering, so the
 // handler never races Slack's 3-second deadline. Slack still redelivers an

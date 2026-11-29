@@ -14,9 +14,10 @@ internal/client/agent/  Managed Agents interface and types (no SDK import)
 internal/client/chat/   chat interface and types
   slack/                implementation; the only place allowed to import slack-go/slack
   fake/
+internal/store/         SQLite state: thread ⇄ session, seen event IDs, provision results
 ```
 
-The depguard rule in `.golangci.yml` enforces the import restriction.
+The depguard rules in `.golangci.yml` enforce the import restrictions, including keeping `database/sql` and the SQLite driver inside `internal/store`.
 
 ## Slack app setup
 

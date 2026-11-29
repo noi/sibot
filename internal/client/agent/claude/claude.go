@@ -71,7 +71,24 @@ func (c *Client) CreateSession(ctx context.Context, in agent.CreateSessionInput)
 		if in.MemoryInstructions != "" {
 			ms.Instructions = param.NewOpt(in.MemoryInstructions)
 		}
-		p.Resources = []anthropic.BetaSessionNewParamsResourceUnion{{OfMemoryStore: ms}}
+		p.Resources = append(p.Resources, anthropic.BetaSessionNewParamsResourceUnion{OfMemoryStore: ms})
+	}
+	for _, r := range in.Repositories {
+		gr := &anthropic.BetaManagedAgentsGitHubRepositoryResourceParams{URL: r.URL, AuthorizationToken: r.Token}
+		if r.MountPath != "" {
+			gr.MountPath = param.NewOpt(r.MountPath)
+		}
+		switch {
+		case r.Branch != "":
+			gr.Checkout = anthropic.BetaManagedAgentsGitHubRepositoryResourceParamsCheckoutUnion{
+				OfBranch: &anthropic.BetaManagedAgentsBranchCheckoutParam{Name: r.Branch},
+			}
+		case r.Commit != "":
+			gr.Checkout = anthropic.BetaManagedAgentsGitHubRepositoryResourceParamsCheckoutUnion{
+				OfCommit: &anthropic.BetaManagedAgentsCommitCheckoutParam{Sha: r.Commit},
+			}
+		}
+		p.Resources = append(p.Resources, anthropic.BetaSessionNewParamsResourceUnion{OfGitHubRepository: gr})
 	}
 	s, err := c.sdk.Beta.Sessions.New(ctx, p)
 	if err != nil {
@@ -122,6 +139,26 @@ func (c *Client) ListEvents(ctx context.Context, id agent.SessionID, cursor stri
 		out.Items = append(out.Items, ev.event)
 	}
 	return out, nil
+}
+
+func (c *Client) ListSessionResources(ctx context.Context, id agent.SessionID) ([]agent.SessionResource, error) {
+	var out []agent.SessionResource
+	it := c.sdk.Beta.Sessions.Resources.ListAutoPaging(ctx, string(id), anthropic.BetaSessionResourceListParams{})
+	for it.Next() {
+		r := it.Current()
+		out = append(out, agent.SessionResource{ID: r.ID, Type: r.Type, URL: r.URL})
+	}
+	if err := it.Err(); err != nil {
+		return nil, wrapErr("list resources of session "+string(id), err)
+	}
+	return out, nil
+}
+
+func (c *Client) UpdateResourceToken(ctx context.Context, id agent.SessionID, resourceID, token string) error {
+	_, err := c.sdk.Beta.Sessions.Resources.Update(ctx, resourceID, anthropic.BetaSessionResourceUpdateParams{
+		SessionID: string(id), AuthorizationToken: token,
+	})
+	return wrapErr("update token of resource "+resourceID+" in session "+string(id), err)
 }
 
 func toSession(s *anthropic.BetaManagedAgentsSession) agent.Session {

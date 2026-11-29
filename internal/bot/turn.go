@@ -7,6 +7,9 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/noi/sibot/internal/client/agent"
 	"github.com/noi/sibot/internal/client/chat"
@@ -104,6 +107,14 @@ func (b *Bot) runTurn(ctx context.Context, key store.ThreadKey, msgs []chat.Inbo
 	}
 	log = log.With("session", sid)
 	b.touch(ctx, log, key)
+	if active {
+		b.refreshRepos(ctx, log, sid)
+	}
+	// The session can change below, when the old one turns out to be gone.
+	var current atomic.Value
+	current.Store(sid)
+	stopRefresh := b.keepReposFresh(ctx, log, func() agent.SessionID { return current.Load().(agent.SessionID) })
+	defer stopRefresh()
 
 	events, err := b.agent.RunTurn(ctx, sid, agent.UserMessage{Text: text})
 	if err != nil && active && b.sessionGone(ctx, sid) {
@@ -120,6 +131,7 @@ func (b *Bot) runTurn(ctx context.Context, key store.ThreadKey, msgs []chat.Inbo
 			return
 		}
 		log = log.With("session", sid)
+		current.Store(sid)
 		text = prompt("", true)
 		events, err = b.agent.RunTurn(ctx, sid, agent.UserMessage{Text: text})
 	}
@@ -133,6 +145,7 @@ func (b *Bot) runTurn(ctx context.Context, key store.ThreadKey, msgs []chat.Inbo
 	}
 
 	res := b.stream(events, r, notes)
+	stopRefresh()
 	switch {
 	case res.ended != nil && res.ended.Reason.IsReply():
 		body := res.text()
@@ -188,12 +201,22 @@ func (b *Bot) startSession(ctx context.Context, key store.ThreadKey, ch Channel,
 		"slack_thread_ts": key.RootTS,
 	}
 	title := "Slack thread " + key.ChannelID + " " + key.RootTS
+	var repos []agent.RepoResource
+	if b.repos != nil {
+		var err error
+		// Without its repositories the session would answer from the wrong
+		// premises, so no session rather than one without them.
+		if repos, err = b.repos.SessionResources(ctx); err != nil {
+			return "", fmt.Errorf("repository tokens: %w", err)
+		}
+	}
 	s, err := b.agent.CreateSession(ctx, agent.CreateSessionInput{
 		Agent:              ch.Session.Agent,
 		EnvironmentID:      ch.Session.EnvironmentID,
 		MemoryStoreID:      ch.Session.MemoryStoreID,
 		MemoryAccess:       ch.Session.MemoryAccess,
 		MemoryInstructions: ch.Session.MemoryInstructions,
+		Repositories:       repos,
 		Metadata:           meta,
 		Title:              title,
 	})
@@ -296,4 +319,50 @@ func footer(notes []string, usage *agent.Usage) string {
 		parts = append(parts, fmt.Sprintf("%d in · %d out tokens", usage.InputTokens, usage.OutputTokens))
 	}
 	return strings.Join(parts, " · ")
+}
+
+// repoTokenRefresh is how often a running turn's repository tokens are
+// renewed. GitHub's installation tokens last an hour.
+const repoTokenRefresh = 45 * time.Minute
+
+// refreshRepos renews the session's repository tokens before a turn. A
+// failure is logged: the tokens may well still be valid.
+func (b *Bot) refreshRepos(ctx context.Context, log *slog.Logger, sid agent.SessionID) {
+	if b.repos == nil {
+		return
+	}
+	if err := b.repos.Refresh(ctx, sid); err != nil {
+		log.WarnContext(ctx, "bot: renew repository tokens", "err", err)
+	}
+}
+
+// keepReposFresh renews the tokens during a turn long enough for them to
+// expire. The returned func stops it.
+func (b *Bot) keepReposFresh(ctx context.Context, log *slog.Logger, sid func() agent.SessionID) func() {
+	if b.repos == nil {
+		return func() {}
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	var once sync.Once
+	go func() {
+		defer close(done)
+		t := time.NewTicker(b.repoRefresh)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				b.refreshRepos(ctx, log, sid())
+			}
+		}
+	}()
+	// Called twice: after the stream ends, and deferred for early returns.
+	return func() {
+		once.Do(func() {
+			cancel()
+			<-done
+		})
+	}
 }

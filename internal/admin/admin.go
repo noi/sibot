@@ -23,6 +23,7 @@ import (
 	"github.com/noi/sibot/internal/client/chat"
 	"github.com/noi/sibot/internal/fleet"
 	"github.com/noi/sibot/internal/manage"
+	"github.com/noi/sibot/internal/repos"
 	"github.com/noi/sibot/internal/store"
 )
 
@@ -41,19 +42,20 @@ var _ Fleet = (*fleet.Fleet)(nil)
 type Action string
 
 const (
-	ActionRead           Action = "read"
-	ActionCreateBot      Action = "bot.create"
-	ActionEditBot        Action = "bot.edit"
-	ActionRunBot         Action = "bot.run"
-	ActionDeleteBot      Action = "bot.delete"
-	ActionDeleteMemory   Action = "memory.delete"
-	ActionSetTokens      Action = "slack.tokens"
-	ActionEditAgent      Action = "agent.edit"
-	ActionSetNetworking  Action = "environment.networking"
-	ActionEditMemory     Action = "memory.edit"
-	ActionArchiveThread  Action = "thread.archive"
-	ActionEditSettings   Action = "settings.edit"
-	ActionEditGitHubApps Action = "github.apps"
+	ActionRead             Action = "read"
+	ActionCreateBot        Action = "bot.create"
+	ActionEditBot          Action = "bot.edit"
+	ActionRunBot           Action = "bot.run"
+	ActionDeleteBot        Action = "bot.delete"
+	ActionDeleteMemory     Action = "memory.delete"
+	ActionSetTokens        Action = "slack.tokens"
+	ActionEditAgent        Action = "agent.edit"
+	ActionSetNetworking    Action = "environment.networking"
+	ActionEditMemory       Action = "memory.edit"
+	ActionArchiveThread    Action = "thread.archive"
+	ActionEditSettings     Action = "settings.edit"
+	ActionEditGitHubApps   Action = "github.apps"
+	ActionEditRepositories Action = "bot.repositories"
 )
 
 // AdminOnly are the actions only an admin will be allowed once there are
@@ -67,6 +69,7 @@ var AdminOnly = map[Action]bool{
 type Config struct {
 	Store  *store.Store
 	Manage *manage.Service
+	Repos  *repos.Service
 	Fleet  Fleet
 	// Agent archives sessions.
 	Agent agent.Client
@@ -194,12 +197,12 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	status := http.StatusInternalServerError
 	switch {
-	case errors.Is(err, errBadRequest), errors.Is(err, manage.ErrInvalid):
+	case errors.Is(err, errBadRequest), errors.Is(err, manage.ErrInvalid), errors.Is(err, repos.ErrInvalid):
 		status = http.StatusBadRequest
 	case errors.Is(err, store.ErrNotFound), errors.Is(err, agent.ErrNotFound):
 		status = http.StatusNotFound
 	case errors.Is(err, agent.ErrConflict), errors.Is(err, store.ErrSlackAppTaken),
-		errors.Is(err, store.ErrNameTaken), errors.Is(err, manage.ErrIncomplete):
+		errors.Is(err, store.ErrNameTaken), errors.Is(err, manage.ErrIncomplete), errors.Is(err, store.ErrInUse):
 		status = http.StatusConflict
 	}
 	if status == http.StatusInternalServerError {

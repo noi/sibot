@@ -10,7 +10,7 @@ import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { useI18n } from "@/i18n"
 import { validateIdleArchive } from "@/lib/sibot"
-import { actions, GITHUB, MODELS, perform, useDB } from "@/api/store"
+import { actions, MODELS, perform, useDB } from "@/api/store"
 import type { GlobalSettings } from "@/api/types"
 
 const schema = z.object({
@@ -29,7 +29,7 @@ export function SettingsPage() {
       <PageHeader title={t("Settings")} description={t("Global defaults. Each bot can override them on its Settings tab.")} />
       <div className="flex max-w-3xl flex-col gap-6">
         {db.loaded && <DefaultsCard key={JSON.stringify(db.settings)} settings={db.settings} />}
-        {GITHUB && <GitHubAppsCard />}
+        <GitHubAppsCard />
       </div>
     </>
   )

@@ -19,6 +19,7 @@ import (
 	agentfake "github.com/noi/sibot/internal/client/agent/fake"
 	"github.com/noi/sibot/internal/client/chat"
 	chatfake "github.com/noi/sibot/internal/client/chat/fake"
+	repofake "github.com/noi/sibot/internal/client/repo/fake"
 	"github.com/noi/sibot/internal/fleet"
 	"github.com/noi/sibot/internal/secret"
 	"github.com/noi/sibot/internal/store"
@@ -122,7 +123,7 @@ func TestServe(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		done <- serve(ctx, deps{store: st, api: e.ag, agent: e.ag, newChat: newChat, listener: ln, log: slog.New(slog.DiscardHandler),
+		done <- serve(ctx, deps{store: st, api: e.ag, agent: e.ag, github: repofake.New(), newChat: newChat, listener: ln, log: slog.New(slog.DiscardHandler),
 			fleet: func(c *fleet.Config) { c.Bot = func(b *bot.Config) { b.UpdateInterval = time.Millisecond } }})
 	}()
 	defer func() {

@@ -113,6 +113,8 @@ type botJSON struct {
 	Memory        *memoryJSON      `json:"memory"`
 	Channels      []channelJSON    `json:"channels"`
 	Users         []userJSON       `json:"users"`
+	GitHubAppID   *int64           `json:"githubAppId"`
+	Repositories  []repositoryJSON `json:"repositories"`
 	// ThreadIdleArchive is null when the bot inherits the global default.
 	ThreadIdleArchive *string         `json:"threadIdleArchive"`
 	Credentials       credentialsJSON `json:"credentials"`
@@ -128,11 +130,12 @@ func (s *Server) botView(ctx context.Context, b store.Bot) botJSON {
 	v := botJSON{
 		ID: b.ID, Name: b.Name, Description: b.Description, Enabled: b.Enabled,
 		Status: string(st.State), StatusMessage: st.Message,
-		Complete:  b.AgentID != "" && b.EnvironmentID != "" && b.MemoryStoreID != "",
-		Channels:  []channelJSON{},
-		Users:     []userJSON{},
-		Problems:  []string{},
-		CreatedAt: b.CreatedAt,
+		Complete:     b.AgentID != "" && b.EnvironmentID != "" && b.MemoryStoreID != "",
+		Channels:     []channelJSON{},
+		Users:        []userJSON{},
+		Repositories: []repositoryJSON{},
+		Problems:     []string{},
+		CreatedAt:    b.CreatedAt,
 	}
 	problem := func(what string, err error) {
 		v.Problems = append(v.Problems, what+": "+err.Error())
@@ -162,6 +165,17 @@ func (s *Server) botView(ctx context.Context, b store.Bot) botJSON {
 		}
 	} else {
 		problem("channels", err)
+	}
+	if b.GitHubAppID != 0 {
+		id := b.GitHubAppID
+		v.GitHubAppID = &id
+	}
+	if rs, err := s.cfg.Store.ListRepositories(ctx, b.ID); err == nil {
+		for _, r := range rs {
+			v.Repositories = append(v.Repositories, repositoryView(r))
+		}
+	} else {
+		problem("repositories", err)
 	}
 	if us, err := s.cfg.Store.ListUsers(ctx, b.ID); err == nil {
 		for _, u := range us {

@@ -44,6 +44,10 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/settings", s.getSettings)
 	m.HandleFunc("PUT /api/settings", s.setSettings)
 
+	if s.cfg.Repos != nil {
+		s.githubRoutes()
+	}
+
 	m.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusNotFound, errorBody{"no such API endpoint"})
 	})

@@ -1,7 +1,7 @@
 import { useEffect, useSyncExternalStore } from "react"
 import { toast } from "sonner"
 
-import { ApiError, request } from "./client"
+import { request } from "./client"
 import type {
   AgentVersion,
   AllowedChannel,
@@ -106,12 +106,7 @@ async function pollStatus() {
   }
 }
 
-// The JSON the API sends; see internal/admin/views.go.
-type BotJSON = Omit<Bot, "githubAppId" | "repositories"> & {
-  githubAppId?: number | null
-  repositories?: RepositoryBinding[]
-}
-
+// The thread JSON the API sends (internal/admin); bots come as Bot.
 interface ThreadJSON {
   sessionId: string
   botId: string
@@ -123,10 +118,6 @@ interface ThreadJSON {
   status: Thread["status"]
   startedAt: string
   lastActivityAt: string
-}
-
-function toBot(b: BotJSON): Bot {
-  return { ...b, githubAppId: b.githubAppId ?? null, repositories: b.repositories ?? [] }
 }
 
 function toThread(t: ThreadJSON, bots: Bot[]): Thread {
@@ -145,17 +136,13 @@ export function reload(): Promise<void> {
   reloading ??= (async () => {
     try {
       const [bots, threads, settings, defaults, githubApps] = await Promise.all([
-        request<BotJSON[]>("GET", "bots"),
+        request<Bot[]>("GET", "bots"),
         request<ThreadJSON[]>("GET", "threads"),
         request<GlobalSettings>("GET", "settings"),
         request<Defaults>("GET", "defaults"),
-        request<GitHubApp[]>("GET", "github/apps").catch((e) => {
-          // Until the server knows GitHub Apps, there are none.
-          if (e instanceof ApiError && e.status === 404) return []
-          throw e
-        }),
+        request<GitHubApp[]>("GET", "github/apps"),
       ])
-      const bs = bots.map(toBot)
+      const bs = bots
       update((d) => ({
         ...d,
         loaded: true,
@@ -175,8 +162,7 @@ export function reload(): Promise<void> {
   return reloading
 }
 
-function putBot(b: BotJSON): Bot {
-  const bot = toBot(b)
+function putBot(bot: Bot): Bot {
   update((d) => ({
     ...d,
     bots: d.bots.some((x) => x.id === bot.id) ? d.bots.map((x) => (x.id === bot.id ? bot : x)) : [...d.bots, bot],
@@ -219,24 +205,24 @@ export const actions = {
   verifySlack: (t: Tokens) => request<AuthTest>("POST", "slack/verify", t),
 
   async createBot(n: NewBot): Promise<Bot> {
-    return putBot(await request<BotJSON>("POST", "bots", n))
+    return putBot(await request<Bot>("POST", "bots", n))
   },
 
   async updateBot(id: string, p: { name?: string; description?: string; threadIdleArchive?: string | null }) {
     const body = { ...p, threadIdleArchive: p.threadIdleArchive === null ? "" : p.threadIdleArchive }
-    return putBot(await request<BotJSON>("PATCH", bot(id), body))
+    return putBot(await request<Bot>("PATCH", bot(id), body))
   },
 
   async startBot(id: string) {
-    return putBot(await request<BotJSON>("POST", bot(id, "/start")))
+    return putBot(await request<Bot>("POST", bot(id, "/start")))
   },
 
   async stopBot(id: string) {
-    return putBot(await request<BotJSON>("POST", bot(id, "/stop")))
+    return putBot(await request<Bot>("POST", bot(id, "/stop")))
   },
 
   async repairBot(id: string) {
-    return putBot(await request<BotJSON>("POST", bot(id, "/repair")))
+    return putBot(await request<Bot>("POST", bot(id, "/repair")))
   },
 
   async deleteBot(id: string, deleteMemory: boolean) {
@@ -245,17 +231,17 @@ export const actions = {
   },
 
   async setSlackTokens(id: string, t: Tokens) {
-    return putBot(await request<BotJSON>("PUT", bot(id, "/slack"), t))
+    return putBot(await request<Bot>("PUT", bot(id, "/slack"), t))
   },
 
   testSlack: (id: string) => request<AuthTest>("POST", bot(id, "/slack/test")),
 
   async setChannels(id: string, channels: AllowedChannel[]) {
-    return putBot(await request<BotJSON>("PUT", bot(id, "/channels"), channels))
+    return putBot(await request<Bot>("PUT", bot(id, "/channels"), channels))
   },
 
   async setUsers(id: string, users: AllowedUser[]) {
-    return putBot(await request<BotJSON>("PUT", bot(id, "/users"), users))
+    return putBot(await request<Bot>("PUT", bot(id, "/users"), users))
   },
 
   // baseVersion is the version the edit started from; the API refuses the
@@ -266,20 +252,20 @@ export const actions = {
     baseVersion: number,
   ): Promise<number> {
     const { version } = await request<{ version: number }>("POST", bot(id, "/agent/versions"), { ...p, baseVersion })
-    putBot(await request<BotJSON>("GET", bot(id)))
+    putBot(await request<Bot>("GET", bot(id)))
     return version
   },
 
   async setPinnedVersion(id: string, version: number | null) {
-    return putBot(await request<BotJSON>("PUT", bot(id, "/agent/pin"), { version }))
+    return putBot(await request<Bot>("PUT", bot(id, "/agent/pin"), { version }))
   },
 
   async updateNetworking(id: string, n: Networking) {
-    return putBot(await request<BotJSON>("PUT", bot(id, "/environment/networking"), n))
+    return putBot(await request<Bot>("PUT", bot(id, "/environment/networking"), n))
   },
 
   async updateMemory(id: string, m: { enabled: boolean; access: string; instructions: string }) {
-    return putBot(await request<BotJSON>("PUT", bot(id, "/memory"), m))
+    return putBot(await request<Bot>("PUT", bot(id, "/memory"), m))
   },
 
   async archiveThread(sessionId: string) {
@@ -298,7 +284,7 @@ export const actions = {
   },
 
   async setRepositories(id: string, p: { githubAppId: number | null; repositories: RepositoryBinding[] }) {
-    return putBot(await request<BotJSON>("PUT", bot(id, "/repositories"), p))
+    return putBot(await request<Bot>("PUT", bot(id, "/repositories"), p))
   },
 
   async addGitHubApp(appId: number, privateKey: string) {
@@ -339,9 +325,5 @@ export function effectiveVersion(b: Bot): AgentVersion | undefined {
   if (!a) return undefined
   return a.versions.find((v) => v.version === a.pinnedVersion) ?? a.versions[0]
 }
-
-// GITHUB turns on the GitHub App and repository screens; the server side
-// comes in the next change.
-export const GITHUB = false
 
 export const MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-1"]

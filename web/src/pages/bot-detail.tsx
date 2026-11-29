@@ -35,7 +35,7 @@ import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useI18n } from "@/i18n"
 import { consoleAgentUrl, formatDate, validateIdleArchive } from "@/lib/sibot"
-import { actions, effectiveVersion, GITHUB, latestVersion, perform, useDB } from "@/api/store"
+import { actions, effectiveVersion, latestVersion, perform, useDB } from "@/api/store"
 import type { AllowedChannel, AllowedUser, Bot } from "@/api/types"
 
 const TABS = ["overview", "agent", "environment", "memory", "repositories", "access", "slack", "settings"] as const
@@ -92,11 +92,9 @@ export function BotDetailPage() {
           <TabsTrigger value="memory">
             {t("Memory")} <Badge variant="secondary">{bot.memory?.enabled ? t("on") : t("off")}</Badge>
           </TabsTrigger>
-          {GITHUB && (
-            <TabsTrigger value="repositories">
-              {t("Repositories")} <Badge variant="secondary">{bot.repositories.length}</Badge>
-            </TabsTrigger>
-          )}
+          <TabsTrigger value="repositories">
+            {t("Repositories")} <Badge variant="secondary">{bot.repositories.length}</Badge>
+          </TabsTrigger>
           <TabsTrigger value="access">
             {t("Access")}
             {bot.channels.length === 0 && <CircleAlertIcon className="text-muted-foreground" />}
@@ -132,11 +130,9 @@ export function BotDetailPage() {
         <TabsContent value="memory">
           {bot.memory ? <MemoryTab key={JSON.stringify(bot.memory)} bot={bot} memory={bot.memory} /> : <Unavailable bot={bot} />}
         </TabsContent>
-        {GITHUB && (
-          <TabsContent value="repositories">
-            <RepositoriesTab bot={bot} />
-          </TabsContent>
-        )}
+        <TabsContent value="repositories">
+          <RepositoriesTab bot={bot} />
+        </TabsContent>
         <TabsContent value="access" className="flex flex-col gap-6">
           <ListCard<AllowedChannel>
             key={`c-${bot.id}`}
@@ -345,7 +341,7 @@ function OverviewTab({ bot }: { bot: Bot }) {
                 </TabLink>
                 ),
               ],
-              ...(!GITHUB ? [] : [[
+              [
                 t("Repositories"),
                 bot.repositories.length === 0
                   ? "—"
@@ -359,7 +355,7 @@ function OverviewTab({ bot }: { bot: Bot }) {
                         />
                       </div>
                     )),
-              ] as [string, ReactNode]]),
+              ],
               [t("Channels"), bot.channels.map((c) => `#${c.name}`).join(", ") || t("none (answers no one)")],
               [t("Users"), bot.users.map((u) => `@${u.name}`).join(", ") || t("everyone in allowed channels")],
               [t("Created"), formatDate(bot.createdAt)],

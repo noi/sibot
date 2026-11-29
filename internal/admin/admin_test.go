@@ -3,7 +3,11 @@ package admin
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
 	"log/slog"
@@ -19,8 +23,11 @@ import (
 	agentfake "github.com/noi/sibot/internal/client/agent/fake"
 	"github.com/noi/sibot/internal/client/chat"
 	chatfake "github.com/noi/sibot/internal/client/chat/fake"
+	"github.com/noi/sibot/internal/client/repo"
+	repofake "github.com/noi/sibot/internal/client/repo/fake"
 	"github.com/noi/sibot/internal/fleet"
 	"github.com/noi/sibot/internal/manage"
+	"github.com/noi/sibot/internal/repos"
 	"github.com/noi/sibot/internal/secret"
 	"github.com/noi/sibot/internal/store"
 )
@@ -66,6 +73,7 @@ type harness struct {
 	st    *store.Store
 	ag    *agentfake.Client
 	fleet *fakeFleet
+	gh    *repofake.Client
 	// verifyErr makes every token check fail.
 	verifyErr error
 }
@@ -78,9 +86,10 @@ func newHarness(t *testing.T) *harness {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	h := &harness{t: t, st: st, ag: agentfake.New(), fleet: &fakeFleet{running: map[string]bool{}}}
+	h := &harness{t: t, st: st, ag: agentfake.New(), fleet: &fakeFleet{running: map[string]bool{}}, gh: repofake.New()}
 	s := New(Config{
-		Store: st, Manage: manage.New(st, h.ag, h.ag, nil), Fleet: h.fleet, Agent: h.ag,
+		Store: st, Manage: manage.New(st, h.ag, h.ag, nil), Repos: repos.New(st, h.gh, h.ag, slog.New(slog.DiscardHandler)),
+		Fleet: h.fleet, Agent: h.ag,
 		NewChat: func(tok store.SlackTokens) (chat.Client, error) {
 			c := chatfake.New()
 			c.SetIdentity(chat.Identity{TeamID: "T1", TeamName: "Sandbox", TeamDomain: "sandbox", BotUserID: "U0BOT", BotUserName: "bot", AppID: "A-" + strings.TrimPrefix(tok.BotToken, "xoxb-")}, h.verifyErr)
@@ -384,5 +393,60 @@ func TestServesUI(t *testing.T) {
 	New(Config{Logger: slog.New(slog.DiscardHandler)}).ServeHTTP(rec, httptest.NewRequest("GET", "http://127.0.0.1/", nil))
 	if !strings.Contains(rec.Body.String(), "npm run build") {
 		t.Errorf("without a UI: %q", rec.Body.String())
+	}
+}
+
+func testKey(t *testing.T) string {
+	t.Helper()
+	k, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(k)}))
+}
+
+func TestGitHub(t *testing.T) {
+	h := newHarness(t)
+	key := testKey(t)
+	h.gh.AddApp(42, "sibot-acme", []byte(key),
+		repo.Installation{ID: 7, Account: "acme", AccountType: "Organization", Contents: repo.Write, Repositories: []string{"acme/web"}})
+
+	if code, body := h.do("POST", "/api/github/apps", map[string]any{"appId": 42, "privateKey": "nope"}); code != http.StatusBadRequest {
+		t.Errorf("not a key: %d %s", code, body)
+	}
+	if code, body := h.do("POST", "/api/github/apps", map[string]any{"appId": 42, "privateKey": testKey(t)}); code != http.StatusBadRequest {
+		t.Errorf("another App's key: %d %s", code, body)
+	}
+	code, body := h.do("POST", "/api/github/apps", map[string]any{"appId": 42, "privateKey": key})
+	if code != http.StatusCreated || !strings.Contains(body, `"repositories":["acme/web"]`) || strings.Contains(body, "PRIVATE KEY") {
+		t.Fatalf("register: %d %s", code, body)
+	}
+	if code, _ := h.do("POST", "/api/github/apps", map[string]any{"appId": 42, "privateKey": key}); code != http.StatusBadRequest {
+		t.Errorf("register twice: %d", code)
+	}
+	if code, body := h.do("PUT", "/api/github/apps/42/key", map[string]any{"privateKey": key}); code != http.StatusOK {
+		t.Errorf("replace key: %d %s", code, body)
+	}
+
+	id := h.create("alpha")
+	repos := map[string]any{"githubAppId": 42, "repositories": []map[string]any{
+		{"id": "r1", "fullName": "acme/web", "installationId": 7, "permission": "write", "checkout": map[string]string{"type": "branch", "name": "main"}, "mountPath": ""},
+	}}
+	code, body = h.do("PUT", "/api/bots/"+id+"/repositories", repos)
+	if code != http.StatusOK || !strings.Contains(body, `"githubAppId":42`) || !strings.Contains(body, `"name":"main"`) {
+		t.Fatalf("set repositories: %d %s", code, body)
+	}
+	bad := map[string]any{"githubAppId": 42, "repositories": []map[string]any{
+		{"id": "r1", "fullName": "acme/private", "installationId": 7, "permission": "read", "checkout": nil, "mountPath": ""},
+	}}
+	if code, body := h.do("PUT", "/api/bots/"+id+"/repositories", bad); code != http.StatusBadRequest {
+		t.Errorf("repository the App can't reach: %d %s", code, body)
+	}
+	if code, body := h.do("DELETE", "/api/github/apps/42", nil); code != http.StatusConflict {
+		t.Errorf("remove an App in use: %d %s", code, body)
+	}
+	_, body = h.do("GET", "/api/github/apps", nil)
+	if !strings.Contains(body, `"slug":"sibot-acme"`) {
+		t.Errorf("list: %s", body)
 	}
 }

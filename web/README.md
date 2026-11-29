@@ -36,5 +36,4 @@ Layout:
 - `src/api/`: the API client, the shared cache of what it returned (`store.ts`), and the types the screens use
 
 Channels and users are added by their Slack IDs (a channel's ID is at the
-bottom of its details in Slack). The GitHub App and repository screens are
-behind `GITHUB` in `src/api/store.ts` until the server supports them.
+bottom of its details in Slack).

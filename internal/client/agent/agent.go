@@ -35,6 +35,12 @@ type Client interface {
 type Provisioner interface {
 	FindEnvironmentByName(ctx context.Context, name string) (Environment, bool, error)
 	CreateEnvironment(ctx context.Context, def EnvironmentDef) (Environment, error)
+	// UpdateEnvironment edits the environment in place; its ID stays the same.
+	// Config fields left out of def keep their current values.
+	UpdateEnvironment(ctx context.Context, id string, def EnvironmentDef) (Environment, error)
+	// FindAgentByName ignores archived agents. More than one live agent with
+	// the name is an error, since provision couldn't tell which one is its own.
+	FindAgentByName(ctx context.Context, name string) (AgentRef, bool, error)
 	CreateAgent(ctx context.Context, def AgentDef) (AgentRef, error)
 	// UpdateAgent creates a new version of the agent rather than editing it in place.
 	UpdateAgent(ctx context.Context, id string, def AgentDef) (AgentRef, error)

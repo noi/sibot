@@ -1,0 +1,21 @@
+# The environment's name on the API. Names are unique: `sibot provision`
+# reuses an environment with this name instead of creating another.
+name: sibot-assistant
+# Sent to the API as JSON, unchanged. See
+# https://platform.claude.com/docs/en/managed-agents/environments
+#
+# On an update the API keeps fields left out of the request, so deleting a
+# key here doesn't reset it on the server; set it explicitly instead.
+config:
+  type: cloud
+  networking:
+    # Closed by default; open hosts one at a time as a need comes up.
+    # Bare hostnames only (no scheme, port or path); `example.com` matches
+    # exactly, `*.example.com` covers subdomains. These hosts also bound
+    # web_fetch and web_search, which return nothing without any.
+    type: limited
+    allowed_hosts: []
+    # Adds a fixed list of registries (PyPI, npm, GitHub, apt, ...) for the
+    # sandbox only, not for the web tools. Must be true to use `packages`.
+    allow_package_managers: false
+    allow_mcp_servers: false

@@ -74,7 +74,10 @@ func TestProvisioner(t *testing.T) {
 	}
 
 	ref, _ := c.CreateAgent(ctx, agent.AgentDef{Name: "assistant"})
-	ref2, err := c.UpdateAgent(ctx, ref.ID, agent.AgentDef{Name: "assistant"})
+	if same, _ := c.UpdateAgent(ctx, ref.ID, agent.AgentDef{Name: "assistant"}); same != ref {
+		t.Errorf("no-op UpdateAgent = %+v, want %+v", same, ref)
+	}
+	ref2, err := c.UpdateAgent(ctx, ref.ID, agent.AgentDef{Name: "assistant", System: "new"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,5 +86,47 @@ func TestProvisioner(t *testing.T) {
 	}
 	if c.AgentCount() != 1 {
 		t.Errorf("AgentCount = %d, want 1", c.AgentCount())
+	}
+}
+
+func TestUpdateEnvironment(t *testing.T) {
+	ctx := context.Background()
+	c := fake.New()
+	env, _ := c.CreateEnvironment(ctx, agent.EnvironmentDef{Name: "a"})
+	if _, err := c.CreateEnvironment(ctx, agent.EnvironmentDef{Name: "b"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.UpdateEnvironment(ctx, env.ID, agent.EnvironmentDef{Name: "b"}); err == nil {
+		t.Error("renaming onto an existing name succeeded")
+	}
+	got, err := c.UpdateEnvironment(ctx, env.ID, agent.EnvironmentDef{Name: "c"})
+	if err != nil || got != (agent.Environment{ID: env.ID, Name: "c"}) {
+		t.Fatalf("UpdateEnvironment = %+v, %v", got, err)
+	}
+	if found, ok, _ := c.FindEnvironmentByName(ctx, "c"); !ok || found.ID != env.ID {
+		t.Errorf("FindEnvironmentByName(c) = %+v, %v", found, ok)
+	}
+	if _, ok, _ := c.FindEnvironmentByName(ctx, "a"); ok {
+		t.Error("old name still found")
+	}
+	if _, err := c.UpdateEnvironment(ctx, "env_missing", agent.EnvironmentDef{Name: "x"}); !errors.Is(err, agent.ErrNotFound) {
+		t.Errorf("missing environment: err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestFindAgentByName(t *testing.T) {
+	ctx := context.Background()
+	c := fake.New()
+	if _, ok, err := c.FindAgentByName(ctx, "a"); ok || err != nil {
+		t.Errorf("empty: ok = %v, err = %v", ok, err)
+	}
+	ref, _ := c.CreateAgent(ctx, agent.AgentDef{Name: "a"})
+	ref, _ = c.UpdateAgent(ctx, ref.ID, agent.AgentDef{Name: "a", Model: "m"})
+	if got, ok, err := c.FindAgentByName(ctx, "a"); !ok || err != nil || got != ref {
+		t.Errorf("FindAgentByName = %+v, %v, %v; want %+v", got, ok, err, ref)
+	}
+	_, _ = c.CreateAgent(ctx, agent.AgentDef{Name: "a"})
+	if _, _, err := c.FindAgentByName(ctx, "a"); err == nil {
+		t.Error("two agents with the same name: no error")
 	}
 }

@@ -51,19 +51,59 @@ function update(fn: (d: DB) => DB) {
   listeners.forEach((l) => l())
 }
 
-// Bot and thread states change on the server (a connection drops, a thread
-// goes idle), so the screens poll while they are visible.
-const POLL_MS = 10_000
+// Bot states change on the server (a connection drops, a bot comes up), and
+// threads come and go, so the screens poll while they are visible: the
+// bots' states often, since that costs sibot nothing, and everything else,
+// which costs it calls to the Claude API for every bot, rarely.
+const STATUS_POLL_MS = 5_000
+const RELOAD_POLL_MS = 60_000
+
+let users = 0
+let timers: ReturnType<typeof setInterval>[] = []
+
+function visible() {
+  return document.visibilityState === "visible"
+}
 
 export function useDB(): DB {
   useEffect(() => {
-    if (!db.loaded) void reload()
-    const id = setInterval(() => {
-      if (document.visibilityState === "visible") void reload()
-    }, POLL_MS)
-    return () => clearInterval(id)
+    if (users++ === 0) {
+      if (!db.loaded) void reload()
+      timers = [
+        setInterval(() => visible() && void pollStatus(), STATUS_POLL_MS),
+        setInterval(() => visible() && void reload(), RELOAD_POLL_MS),
+      ]
+    }
+    return () => {
+      if (--users === 0) timers.forEach(clearInterval)
+    }
   }, [])
   return useSyncExternalStore(subscribe, () => db)
+}
+
+interface StatusJSON {
+  id: string
+  enabled: boolean
+  status: Bot["status"]
+  statusMessage?: string
+}
+
+async function pollStatus() {
+  try {
+    const st = await request<StatusJSON[]>("GET", "status")
+    const by = new Map(st.map((s) => [s.id, s]))
+    update((d) => ({
+      ...d,
+      error: null,
+      bots: d.bots.map((b) => {
+        const s = by.get(b.id)
+        if (!s || (s.status === b.status && s.enabled === b.enabled && s.statusMessage === b.statusMessage)) return b
+        return { ...b, enabled: s.enabled, status: s.status, statusMessage: s.statusMessage }
+      }),
+    }))
+  } catch (e) {
+    update((d) => ({ ...d, error: e instanceof Error ? e.message : String(e) }))
+  }
 }
 
 // The JSON the API sends; see internal/admin/views.go.

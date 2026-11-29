@@ -281,6 +281,9 @@ func TestStartStopDelete(t *testing.T) {
 	if b, _ := h.st.GetBot(context.Background(), id); !b.Enabled {
 		t.Error("not enabled after start")
 	}
+	if _, body := h.do("GET", "/api/status", nil); !strings.Contains(body, `"id":"`+id+`","enabled":true,"status":"running"`) {
+		t.Errorf("status: %s", body)
+	}
 	if code, body := h.do("POST", "/api/bots/"+id+"/stop", map[string]any{}); code != http.StatusOK || !strings.Contains(body, `"status":"stopped"`) {
 		t.Errorf("stop: %d %s", code, body)
 	}

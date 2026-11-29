@@ -21,6 +21,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/slack/verify", s.verifySlack)
 
 	m.HandleFunc("GET /api/bots", s.listBots)
+	m.HandleFunc("GET /api/status", s.listStatus)
 	m.HandleFunc("POST /api/bots", s.createBot)
 	m.HandleFunc("GET /api/bots/{id}", s.getBot)
 	m.HandleFunc("PATCH /api/bots/{id}", s.updateBot)
@@ -171,6 +172,32 @@ func (s *Server) listBots(w http.ResponseWriter, r *http.Request) {
 	out := make([]botJSON, 0, len(bots))
 	for _, b := range bots {
 		out = append(out, s.botView(r.Context(), b))
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+type statusJSON struct {
+	ID            string `json:"id"`
+	Enabled       bool   `json:"enabled"`
+	Status        string `json:"status"`
+	StatusMessage string `json:"statusMessage,omitempty"`
+}
+
+// listStatus is the cheap poll: what the fleet says about each bot, with no
+// call to the Claude API (GET /api/bots makes several per bot).
+func (s *Server) listStatus(w http.ResponseWriter, r *http.Request) {
+	if !s.authorize(w, r, ActionRead) {
+		return
+	}
+	bots, err := s.cfg.Store.ListBots(r.Context())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	out := make([]statusJSON, 0, len(bots))
+	for _, b := range bots {
+		st := s.cfg.Fleet.Status(b.ID)
+		out = append(out, statusJSON{ID: b.ID, Enabled: b.Enabled, Status: string(st.State), StatusMessage: st.Message})
 	}
 	writeJSON(w, http.StatusOK, out)
 }

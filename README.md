@@ -51,7 +51,8 @@ JSON over HTTP under `/api/` (`internal/admin`), used by the admin UI. Changes m
 
 | | |
 | --- | --- |
-| `GET /api/bots`, `POST /api/bots` | list bots; create one (tokens are checked before anything is made) |
+| `GET /api/bots`, `POST /api/bots` | list bots (asks the Claude API about each); create one (tokens are checked before anything is made) |
+| `GET /api/status` | each bot's running state alone, for polling |
 | `GET`, `PATCH`, `DELETE /api/bots/{id}` | read, rename or set the idle archive, delete (`?deleteMemory=true` also deletes the memory store) |
 | `POST /api/bots/{id}/start`, `/stop`, `/repair` | run or stop the bot; finish its Claude resources |
 | `PUT /api/bots/{id}/slack`, `POST …/slack/test` | replace the tokens (the bot reconnects); check the saved ones |

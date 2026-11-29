@@ -34,16 +34,12 @@ type BotStore struct {
 	id string
 }
 
-// Bot scopes the store to the bot with this ID. The empty ID is the single
-// bot of config.yaml.
+// Bot scopes the store to the bot with this ID.
 func (s *Store) Bot(id string) *BotStore {
 	return &BotStore{s: s, id: id}
 }
 
 func (b *BotStore) name(key ThreadKey) string {
-	if b.id == "" {
-		return key.String()
-	}
 	return b.id + ":" + key.String()
 }
 
@@ -57,6 +53,10 @@ type Thread struct {
 	// SeenTS is the newest message in the thread that the session has been
 	// sent, empty before the first turn.
 	SeenTS string
+	// StartedBy is the user whose message started the session.
+	StartedBy string
+	// Turns counts the session's finished turns.
+	Turns int
 }
 
 func (t Thread) Archived() bool {
@@ -67,19 +67,21 @@ func (t Thread) Archived() bool {
 // archived gets the new one in its place; a thread with an active session is
 // left alone and ErrThreadActive returned, so two racing mentions can't both
 // attach a session and leak one.
-func (b *BotStore) CreateThread(ctx context.Context, key ThreadKey, id agent.SessionID) (Thread, error) {
+func (b *BotStore) CreateThread(ctx context.Context, key ThreadKey, id agent.SessionID, startedBy string) (Thread, error) {
 	now := b.s.nowMillis()
 	res, err := b.s.db.ExecContext(ctx, `
-INSERT INTO threads (bot_id, team_id, channel_id, root_ts, session_id, created_at, last_active_at)
-VALUES (?, ?, ?, ?, ?, ?, ?)
+INSERT INTO threads (bot_id, team_id, channel_id, root_ts, session_id, started_by, created_at, last_active_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (bot_id, team_id, channel_id, root_ts) DO UPDATE SET
 	session_id = excluded.session_id,
+	started_by = excluded.started_by,
+	turns = 0,
 	created_at = excluded.created_at,
 	last_active_at = excluded.last_active_at,
 	archived_at = NULL,
 	seen_ts = ''
 WHERE archived_at IS NOT NULL`,
-		b.id, key.TeamID, key.ChannelID, key.RootTS, string(id), now, now)
+		b.id, key.TeamID, key.ChannelID, key.RootTS, string(id), startedBy, now, now)
 	if err != nil {
 		return Thread{}, fmt.Errorf("store: create thread %s: %w", b.name(key), err)
 	}
@@ -90,13 +92,13 @@ WHERE archived_at IS NOT NULL`,
 	if n == 0 {
 		return Thread{}, fmt.Errorf("store: create thread %s: %w", b.name(key), ErrThreadActive)
 	}
-	return Thread{Key: key, SessionID: id, CreatedAt: fromMillis(now), LastActiveAt: fromMillis(now)}, nil
+	return Thread{Key: key, SessionID: id, StartedBy: startedBy, CreatedAt: fromMillis(now), LastActiveAt: fromMillis(now)}, nil
 }
 
 // GetThread returns archived threads too; check Thread.Archived.
 func (b *BotStore) GetThread(ctx context.Context, key ThreadKey) (Thread, error) {
 	row := b.s.db.QueryRowContext(ctx, `
-SELECT team_id, channel_id, root_ts, session_id, created_at, last_active_at, archived_at, seen_ts
+SELECT team_id, channel_id, root_ts, session_id, started_by, turns, created_at, last_active_at, archived_at, seen_ts
 FROM threads WHERE bot_id = ? AND team_id = ? AND channel_id = ? AND root_ts = ?`,
 		b.id, key.TeamID, key.ChannelID, key.RootTS)
 	t, err := scanThread(row)
@@ -112,6 +114,13 @@ FROM threads WHERE bot_id = ? AND team_id = ? AND channel_id = ? AND root_ts = ?
 // TouchThread records activity now, which postpones the idle archive.
 func (b *BotStore) TouchThread(ctx context.Context, key ThreadKey) error {
 	return b.updateThread(ctx, "touch", key, `UPDATE threads SET last_active_at = ?
+WHERE bot_id = ? AND team_id = ? AND channel_id = ? AND root_ts = ?`)
+}
+
+// FinishTurn records a finished turn now, which also postpones the idle
+// archive.
+func (b *BotStore) FinishTurn(ctx context.Context, key ThreadKey) error {
+	return b.updateThread(ctx, "finish turn in", key, `UPDATE threads SET last_active_at = ?, turns = turns + 1
 WHERE bot_id = ? AND team_id = ? AND channel_id = ? AND root_ts = ?`)
 }
 
@@ -159,7 +168,7 @@ func (b *BotStore) updateThread(ctx context.Context, op string, key ThreadKey, q
 func (b *BotStore) ListIdleThreads(ctx context.Context, idle time.Duration) ([]Thread, error) {
 	cutoff := b.s.now().Add(-idle).UnixMilli()
 	return b.listThreads(ctx, "list idle threads", `
-SELECT team_id, channel_id, root_ts, session_id, created_at, last_active_at, archived_at, seen_ts
+SELECT team_id, channel_id, root_ts, session_id, started_by, turns, created_at, last_active_at, archived_at, seen_ts
 FROM threads WHERE bot_id = ? AND archived_at IS NULL AND last_active_at <= ?
 ORDER BY last_active_at`, b.id, cutoff)
 }
@@ -167,7 +176,7 @@ ORDER BY last_active_at`, b.id, cutoff)
 // ListActiveThreads returns the bot's threads whose session isn't archived.
 func (b *BotStore) ListActiveThreads(ctx context.Context) ([]Thread, error) {
 	return b.listThreads(ctx, "list active threads", `
-SELECT team_id, channel_id, root_ts, session_id, created_at, last_active_at, archived_at, seen_ts
+SELECT team_id, channel_id, root_ts, session_id, started_by, turns, created_at, last_active_at, archived_at, seen_ts
 FROM threads WHERE bot_id = ? AND archived_at IS NULL ORDER BY last_active_at`, b.id)
 }
 
@@ -200,7 +209,7 @@ func scanThread(r scanner) (Thread, error) {
 		created, active int64
 		archived        sql.NullInt64
 	)
-	if err := r.Scan(&t.Key.TeamID, &t.Key.ChannelID, &t.Key.RootTS, &session, &created, &active, &archived, &t.SeenTS); err != nil {
+	if err := r.Scan(&t.Key.TeamID, &t.Key.ChannelID, &t.Key.RootTS, &session, &t.StartedBy, &t.Turns, &created, &active, &archived, &t.SeenTS); err != nil {
 		return Thread{}, err
 	}
 	t.SessionID = agent.SessionID(session)
@@ -209,4 +218,64 @@ func scanThread(r scanner) (Thread, error) {
 		t.ArchivedAt = fromMillis(archived.Int64)
 	}
 	return t, nil
+}
+
+// BotThread is a thread together with the bot it belongs to.
+type BotThread struct {
+	BotID string
+	Thread
+}
+
+// ListThreads returns the newest threads first, at most limit of them, of
+// the bot with botID or of every bot when it is empty.
+func (s *Store) ListThreads(ctx context.Context, botID string, limit int) ([]BotThread, error) {
+	rows, err := s.db.QueryContext(ctx, `
+SELECT bot_id, team_id, channel_id, root_ts, session_id, started_by, turns, created_at, last_active_at, archived_at, seen_ts
+FROM threads WHERE ? = '' OR bot_id = ? ORDER BY last_active_at DESC LIMIT ?`, botID, botID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("store: list threads: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []BotThread
+	for rows.Next() {
+		t, err := scanBotThread(rows)
+		if err != nil {
+			return nil, fmt.Errorf("store: list threads: %w", err)
+		}
+		out = append(out, t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list threads: %w", err)
+	}
+	return out, nil
+}
+
+// FindThread returns the thread that holds the session.
+func (s *Store) FindThread(ctx context.Context, id agent.SessionID) (BotThread, error) {
+	t, err := scanBotThread(s.db.QueryRowContext(ctx, `
+SELECT bot_id, team_id, channel_id, root_ts, session_id, started_by, turns, created_at, last_active_at, archived_at, seen_ts
+FROM threads WHERE session_id = ?`, string(id)))
+	if errors.Is(err, sql.ErrNoRows) {
+		return BotThread{}, fmt.Errorf("store: find thread of session %s: %w", id, ErrNotFound)
+	}
+	if err != nil {
+		return BotThread{}, fmt.Errorf("store: find thread of session %s: %w", id, err)
+	}
+	return t, nil
+}
+
+func scanBotThread(r scanner) (BotThread, error) {
+	var botID string
+	t, err := scanThread(prefixScanner{r, &botID})
+	return BotThread{BotID: botID, Thread: t}, err
+}
+
+// prefixScanner reads the first column into first and the rest as r would.
+type prefixScanner struct {
+	r     scanner
+	first *string
+}
+
+func (p prefixScanner) Scan(dest ...any) error {
+	return p.r.Scan(append([]any{p.first}, dest...)...)
 }

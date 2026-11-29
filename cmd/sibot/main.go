@@ -1,4 +1,5 @@
-// Command sibot is a Slack bot that talks to Claude Managed Agents.
+// Command sibot runs Slack bots that talk to Claude Managed Agents, and the
+// admin UI that manages them.
 package main
 
 import (
@@ -8,41 +9,44 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
-	"github.com/noi/sibot/internal/bot"
+	"github.com/noi/sibot/internal/admin"
 	"github.com/noi/sibot/internal/client/agent"
 	"github.com/noi/sibot/internal/client/agent/claude"
 	"github.com/noi/sibot/internal/client/chat"
 	"github.com/noi/sibot/internal/client/chat/slack"
-	"github.com/noi/sibot/internal/config"
-	"github.com/noi/sibot/internal/provision"
+	"github.com/noi/sibot/internal/fleet"
+	"github.com/noi/sibot/internal/manage"
 	"github.com/noi/sibot/internal/secret"
 	"github.com/noi/sibot/internal/store"
 )
 
-const usage = `usage: sibot <command> [-config path]
+const usage = `usage: sibot <command> [flags]
 
 commands:
-  run        start the bot (run "sibot provision" first)
-  provision  create or update the agent and environment from agents/ and environments/
-  keygen     print a new master key, or write it to a new file with -o path
+  run     run every enabled bot and serve the admin UI
+  keygen  print a new master key, or write it to a new file with -o path
 
--config defaults to ./config.yaml; without that file, the defaults apply in
-the current directory. Paths in the config file, and the agents/ and
-environments/ directories, are relative to the config file's directory.
+run flags (each also read from the environment variable shown):
+  -db path          SQLite database, created if missing (SIBOT_DB, default sibot.db)
+  -admin-addr addr  where the admin UI listens; loopback only
+                    (SIBOT_ADMIN_ADDR, default 127.0.0.1:8484)
 
 environment:
-  ANTHROPIC_API_KEY  required by provision and run
-  SLACK_BOT_TOKEN    required by run: the Bot User OAuth Token (xoxb-…)
-  SLACK_APP_TOKEN    required by run: the App-Level Token for Socket Mode (xapp-…)
+  ANTHROPIC_API_KEY      required by run
+  SIBOT_MASTER_KEY_FILE  required by run (or SIBOT_MASTER_KEY): the key that
+                         seals the Slack tokens in the database; see keygen
 `
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	err := run(ctx, os.Args[1:], os.Stdout)
+	err := run(ctx, os.Args[1:], os.Stdout, os.Getenv)
 	stop()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "sibot:", err)
@@ -50,29 +54,18 @@ func main() {
 	}
 }
 
-func run(ctx context.Context, args []string, stdout io.Writer) error {
+func run(ctx context.Context, args []string, stdout io.Writer, getenv func(string) string) error {
 	if len(args) == 0 {
 		fmt.Fprint(os.Stderr, usage)
 		return errors.New("command required")
 	}
 	switch args[0] {
 	case "run":
-		cfg, err := parseFlags("run", args[1:])
-		if err != nil {
-			return err
-		}
-		return runBot(ctx, cfg)
-	case "provision":
-		cfg, err := parseFlags("provision", args[1:])
-		if err != nil {
-			return err
-		}
-		if os.Getenv("ANTHROPIC_API_KEY") == "" {
-			return errors.New("ANTHROPIC_API_KEY is not set")
-		}
-		return runProvision(ctx, cfg, claude.New(claude.Config{}), stdout)
+		return runCmd(ctx, args[1:], getenv)
 	case "keygen":
 		return keygen(args[1:], stdout)
+	case "provision":
+		return errors.New(`"sibot provision" is gone: create bots in the admin UI ("sibot run")`)
 	case "-h", "--help", "help":
 		_, err := fmt.Fprint(stdout, usage)
 		return err
@@ -80,6 +73,126 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 		fmt.Fprint(os.Stderr, usage)
 		return fmt.Errorf("unknown command %q", args[0])
 	}
+}
+
+const (
+	defaultDB        = "sibot.db"
+	defaultAdminAddr = "127.0.0.1:8484"
+)
+
+type runFlags struct {
+	db, adminAddr string
+}
+
+func parseRunFlags(args []string, getenv func(string) string) (runFlags, error) {
+	f := runFlags{db: or(getenv("SIBOT_DB"), defaultDB), adminAddr: or(getenv("SIBOT_ADMIN_ADDR"), defaultAdminAddr)}
+	fs := flag.NewFlagSet("run", flag.ContinueOnError)
+	fs.StringVar(&f.db, "db", f.db, "SQLite database")
+	fs.StringVar(&f.adminAddr, "admin-addr", f.adminAddr, "admin UI address (loopback only)")
+	if err := fs.Parse(args); err != nil {
+		return runFlags{}, err
+	}
+	if fs.NArg() > 0 {
+		return runFlags{}, fmt.Errorf("run: unexpected argument %q", fs.Arg(0))
+	}
+	return f, admin.CheckAddr(f.adminAddr)
+}
+
+func or(s, def string) string {
+	if s == "" {
+		return def
+	}
+	return s
+}
+
+func runCmd(ctx context.Context, args []string, getenv func(string) string) error {
+	f, err := parseRunFlags(args, getenv)
+	if err != nil {
+		return err
+	}
+	key, err := secret.Load(getenv)
+	if err != nil {
+		return err
+	}
+	if getenv("ANTHROPIC_API_KEY") == "" {
+		return errors.New("ANTHROPIC_API_KEY is not set")
+	}
+	log := slog.Default()
+	st, err := store.Open(ctx, store.Config{Path: f.db, Key: key, Exclusive: true, Logger: log})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = st.Close() }()
+	ln, err := net.Listen("tcp", f.adminAddr)
+	if err != nil {
+		return err
+	}
+	cl := claude.New(claude.Config{APIKey: getenv("ANTHROPIC_API_KEY")})
+	return serve(ctx, deps{store: st, api: cl, agent: cl, newChat: slackClient(log), listener: ln, log: log})
+}
+
+func slackClient(log *slog.Logger) func(store.SlackTokens) (chat.Client, error) {
+	return func(t store.SlackTokens) (chat.Client, error) {
+		return slack.New(slack.Config{BotToken: t.BotToken, AppToken: t.AppToken, Logger: log})
+	}
+}
+
+type deps struct {
+	store    *store.Store
+	api      agent.Resources
+	agent    agent.Client
+	newChat  func(store.SlackTokens) (chat.Client, error)
+	listener net.Listener
+	log      *slog.Logger
+	// fleet adjusts the fleet's config (tests shorten its intervals).
+	fleet func(*fleet.Config)
+}
+
+// serve runs the bots and the admin server until ctx is done.
+func serve(ctx context.Context, d deps) error {
+	mg := manage.New(d.store, d.api, d.agent, d.log)
+	fcfg := fleet.Config{Store: d.store, Agent: d.agent, NewChat: d.newChat, Sessions: mg.SessionSpec, Logger: d.log}
+	if d.fleet != nil {
+		d.fleet(&fcfg)
+	}
+	fl, err := fleet.New(fcfg)
+	if err != nil {
+		return err
+	}
+	srv := &http.Server{
+		Handler: admin.New(admin.Config{
+			Store: d.store, Manage: mg, Fleet: fl, Agent: d.agent, NewChat: d.newChat, Logger: d.log,
+		}),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       time.Minute,
+		// Listing bots asks the API about each of them.
+		WriteTimeout: 2 * time.Minute,
+		IdleTimeout:  2 * time.Minute,
+	}
+	fleetCtx, stopFleet := context.WithCancel(ctx)
+	defer stopFleet()
+	fleetDone := make(chan error, 1)
+	go func() { fleetDone <- fl.Run(fleetCtx) }()
+	srvDone := make(chan error, 1)
+	go func() { srvDone <- srv.Serve(d.listener) }()
+	d.log.InfoContext(ctx, "sibot: running", "admin", "http://"+d.listener.Addr().String())
+
+	var srvErr error
+	select {
+	case <-ctx.Done():
+	case srvErr = <-srvDone:
+	}
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(sctx)
+	stopFleet()
+	if err := <-fleetDone; err != nil {
+		return err
+	}
+	if srvErr != nil && !errors.Is(srvErr, http.ErrServerClosed) {
+		return fmt.Errorf("admin server: %w", srvErr)
+	}
+	return nil
 }
 
 // keygen writes a new master key for the secrets in the database. It never
@@ -112,108 +225,4 @@ func keygen(args []string, stdout io.Writer) error {
 	}
 	_, err = fmt.Fprintf(stdout, "wrote %s; point %s at it\n", *out, secret.EnvKeyFile)
 	return err
-}
-
-const defaultConfigPath = "config.yaml"
-
-func parseFlags(name string, args []string) (config.Config, error) {
-	fs := flag.NewFlagSet(name, flag.ContinueOnError)
-	path := fs.String("config", defaultConfigPath, "config file")
-	if err := fs.Parse(args); err != nil {
-		return config.Config{}, err
-	}
-	if fs.NArg() > 0 {
-		return config.Config{}, fmt.Errorf("%s: unexpected argument %q", name, fs.Arg(0))
-	}
-	explicit := false
-	fs.Visit(func(f *flag.Flag) { explicit = explicit || f.Name == "config" })
-
-	cfg, err := config.Load(*path)
-	// The file is optional only at the default path: a path given on the
-	// command line that doesn't exist is a mistake, not a request for defaults.
-	if errors.Is(err, os.ErrNotExist) && !explicit {
-		return config.Default("."), nil
-	}
-	return cfg, err
-}
-
-func runProvision(ctx context.Context, cfg config.Config, api agent.Provisioner, out io.Writer) error {
-	// Read the definitions before touching the database or the API, so a
-	// broken file changes nothing.
-	def, err := provision.Load(cfg.Dir, cfg.Agent)
-	if err != nil {
-		return err
-	}
-	st, err := store.Open(ctx, store.Config{Path: cfg.DBPath})
-	if err != nil {
-		return err
-	}
-	defer func() { _ = st.Close() }()
-
-	res, err := provision.Apply(ctx, provision.Config{API: api, Store: st}, def)
-	if err != nil {
-		return err
-	}
-	p := res.Provision
-	_, err = fmt.Fprintf(out, "environment %s (%s): %s\nagent %s (%s v%d): %s\n",
-		def.Environment.Name, p.EnvironmentID, res.Environment,
-		def.Agent.Name, p.Agent.ID, p.Agent.Version, res.Agent)
-	return err
-}
-
-func runBot(ctx context.Context, cfg config.Config) error {
-	st, err := store.Open(ctx, store.Config{Path: cfg.DBPath})
-	if err != nil {
-		return err
-	}
-	defer func() { _ = st.Close() }()
-
-	// The bot never creates agents or environments itself; that is
-	// provision's job, so a missing record stops it here.
-	p, err := st.GetProvision(ctx, cfg.Agent)
-	if errors.Is(err, store.ErrNotFound) {
-		return fmt.Errorf("no agent %q provisioned in %s: run \"sibot provision\" first", cfg.Agent, cfg.DBPath)
-	} else if err != nil {
-		return err
-	}
-
-	if os.Getenv("ANTHROPIC_API_KEY") == "" {
-		return errors.New("ANTHROPIC_API_KEY is not set")
-	}
-	sl, err := slack.New(slack.Config{
-		BotToken: os.Getenv("SLACK_BOT_TOKEN"),
-		AppToken: os.Getenv("SLACK_APP_TOKEN"),
-	})
-	if err != nil {
-		return err
-	}
-	return serve(ctx, cfg, p, claude.New(claude.Config{}), sl, st.Bot(""), slog.Default())
-}
-
-// serve runs the bot until ctx is done.
-func serve(ctx context.Context, cfg config.Config, p store.Provision, ag agent.Client, ch chat.Client, st bot.Store, log *slog.Logger) error {
-	spec := bot.SessionSpec{Agent: p.Agent, EnvironmentID: p.EnvironmentID}
-	channels := make(map[string]bot.Channel, len(cfg.AllowedChannels))
-	for _, c := range cfg.AllowedChannels {
-		// config accepts only the thread mode for now.
-		channels[c.ID] = bot.Channel{Mode: bot.Mode(c.Mode), Session: spec}
-	}
-	b, err := bot.New(bot.Config{
-		Agent:        ag,
-		Chat:         ch,
-		Store:        st,
-		Channels:     channels,
-		AllowedUsers: cfg.AllowedUsers,
-		IdleArchive:  cfg.ThreadIdleArchive,
-		Logger:       log,
-	})
-	if err != nil {
-		return err
-	}
-	if len(channels) == 0 {
-		log.WarnContext(ctx, "sibot: allowed_channels is empty, so the bot will answer no one")
-	}
-	log.InfoContext(ctx, "sibot: running", "agent", p.Agent.ID, "agent_version", p.Agent.Version,
-		"environment", p.EnvironmentID, "channels", len(channels), "users", len(cfg.AllowedUsers))
-	return b.Run(ctx)
 }

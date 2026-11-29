@@ -27,9 +27,10 @@ import (
 // Store is the part of *store.BotStore the bot uses.
 type Store interface {
 	MarkEventSeen(ctx context.Context, eventID string) (bool, error)
-	CreateThread(ctx context.Context, key store.ThreadKey, id agent.SessionID) (store.Thread, error)
+	CreateThread(ctx context.Context, key store.ThreadKey, id agent.SessionID, startedBy string) (store.Thread, error)
 	GetThread(ctx context.Context, key store.ThreadKey) (store.Thread, error)
 	TouchThread(ctx context.Context, key store.ThreadKey) error
+	FinishTurn(ctx context.Context, key store.ThreadKey) error
 	MarkThreadArchived(ctx context.Context, key store.ThreadKey) error
 	MarkThreadSeen(ctx context.Context, key store.ThreadKey, ts string) error
 	ListIdleThreads(ctx context.Context, idle time.Duration) ([]store.Thread, error)
@@ -211,11 +212,11 @@ func (b *Bot) handle(ctx context.Context, m chat.Inbound) {
 func (b *Bot) allowed(ctx context.Context, log *slog.Logger, m chat.Inbound) bool {
 	set := b.settings.Load()
 	if _, ok := set.channels[m.ChannelID]; !ok {
-		log.InfoContext(ctx, "bot: ignoring message in a channel not in allowed_channels")
+		log.InfoContext(ctx, "bot: ignoring message in a channel that isn't one of the bot's")
 		return false
 	}
 	if len(set.users) > 0 && !set.users[m.UserID] {
-		log.InfoContext(ctx, "bot: ignoring message from a user not in allowed_users")
+		log.InfoContext(ctx, "bot: ignoring message from a user the bot doesn't answer")
 		return false
 	}
 	return true

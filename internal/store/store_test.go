@@ -71,7 +71,7 @@ func TestThreadLifecycle(t *testing.T) {
 		t.Fatalf("MarkThreadSeen before create: err = %v, want ErrNotFound", err)
 	}
 
-	created, err := s.Bot("").CreateThread(ctx, k, "sess_1")
+	created, err := s.Bot("").CreateThread(ctx, k, "sess_1", "U1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +101,7 @@ func TestThreadLifecycle(t *testing.T) {
 		t.Errorf("SeenTS = %q, want 100.000002", got.SeenTS)
 	}
 
-	if _, err := s.Bot("").CreateThread(ctx, k, "sess_2"); !errors.Is(err, ErrThreadActive) {
+	if _, err := s.Bot("").CreateThread(ctx, k, "sess_2", "U1"); !errors.Is(err, ErrThreadActive) {
 		t.Fatalf("CreateThread on active thread: err = %v, want ErrThreadActive", err)
 	}
 	if got, _ := s.Bot("").GetThread(ctx, k); got.SessionID != "sess_1" {
@@ -122,7 +122,7 @@ func TestThreadLifecycle(t *testing.T) {
 		t.Errorf("ArchivedAt = %v, want %v (the first mark)", got.ArchivedAt, archivedAt)
 	}
 
-	renewed, err := s.Bot("").CreateThread(ctx, k, "sess_2")
+	renewed, err := s.Bot("").CreateThread(ctx, k, "sess_2", "U1")
 	if err != nil {
 		t.Fatalf("CreateThread on archived thread: %v", err)
 	}
@@ -138,10 +138,10 @@ func TestThreadKeyIncludesTeam(t *testing.T) {
 	s, _ := openFile(t)
 	a := ThreadKey{TeamID: "T1", ChannelID: "C1", RootTS: "1.1"}
 	b := ThreadKey{TeamID: "T2", ChannelID: "C1", RootTS: "1.1"}
-	if _, err := s.Bot("").CreateThread(ctx, a, "sess_a"); err != nil {
+	if _, err := s.Bot("").CreateThread(ctx, a, "sess_a", "U1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Bot("").CreateThread(ctx, b, "sess_b"); err != nil {
+	if _, err := s.Bot("").CreateThread(ctx, b, "sess_b", "U1"); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := s.Bot("").GetThread(ctx, b); got.SessionID != "sess_b" {
@@ -161,7 +161,7 @@ func TestCreateThreadConcurrent(t *testing.T) {
 	for i := range n {
 		wg.Go(func() {
 			id := agent.SessionID(fmt.Sprintf("sess_%d", i))
-			_, err := s.Bot("").CreateThread(ctx, key("1.1"), id)
+			_, err := s.Bot("").CreateThread(ctx, key("1.1"), id, "U1")
 			switch {
 			case err == nil:
 				mu.Lock()
@@ -188,7 +188,7 @@ func TestListIdleThreads(t *testing.T) {
 
 	// Created 100h, 80h, 75h, 72h and 10h before the check.
 	for _, root := range []string{"old", "archived", "mid", "exact", "fresh"} {
-		if _, err := s.Bot("").CreateThread(ctx, key(root), agent.SessionID("sess_"+root)); err != nil {
+		if _, err := s.Bot("").CreateThread(ctx, key(root), agent.SessionID("sess_"+root), "U1"); err != nil {
 			t.Fatal(err)
 		}
 		switch root {
@@ -353,53 +353,6 @@ func TestPruneEvents(t *testing.T) {
 	}
 }
 
-func TestProvision(t *testing.T) {
-	ctx := context.Background()
-	s, c := openFile(t)
-
-	if _, err := s.GetProvision(ctx, "assistant"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("GetProvision before save: err = %v, want ErrNotFound", err)
-	}
-
-	p := Provision{
-		Name:            "assistant",
-		Agent:           agent.AgentRef{ID: "agent_1", Version: 1},
-		AgentHash:       "sha256:aaa",
-		EnvironmentID:   "env_1",
-		EnvironmentHash: "sha256:bbb",
-	}
-	if err := s.SaveProvision(ctx, p); err != nil {
-		t.Fatal(err)
-	}
-	got, err := s.GetProvision(ctx, "assistant")
-	if err != nil {
-		t.Fatal(err)
-	}
-	p.UpdatedAt = t0.Local()
-	if got != p {
-		t.Errorf("GetProvision = %+v, want %+v", got, p)
-	}
-
-	c.advance(time.Hour)
-	p.Agent.Version, p.AgentHash, p.UpdatedAt = 2, "sha256:ccc", c.now().Local()
-	if err := s.SaveProvision(ctx, p); err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := s.GetProvision(ctx, "assistant"); got != p {
-		t.Errorf("after update: %+v, want %+v", got, p)
-	}
-
-	for _, bad := range []Provision{
-		{Agent: p.Agent, EnvironmentID: "env_1"},
-		{Name: "x", EnvironmentID: "env_1"},
-		{Name: "x", Agent: p.Agent},
-	} {
-		if err := s.SaveProvision(ctx, bad); err == nil {
-			t.Errorf("SaveProvision(%+v): no error", bad)
-		}
-	}
-}
-
 func TestMemory(t *testing.T) {
 	ctx := context.Background()
 	open := func() *Store {
@@ -411,7 +364,7 @@ func TestMemory(t *testing.T) {
 		return s
 	}
 	a, b := open(), open()
-	if _, err := a.Bot("").CreateThread(ctx, key("1.1"), "sess_1"); err != nil {
+	if _, err := a.Bot("").CreateThread(ctx, key("1.1"), "sess_1", "U1"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := a.Bot("").GetThread(ctx, key("1.1")); err != nil {
@@ -429,7 +382,7 @@ func TestReopenKeepsData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Bot("").CreateThread(ctx, key("1.1"), "sess_1"); err != nil {
+	if _, err := s.Bot("").CreateThread(ctx, key("1.1"), "sess_1", "U1"); err != nil {
 		t.Fatal(err)
 	}
 	_ = s.Close()
@@ -520,30 +473,6 @@ func TestMigrateUpgradesInPlace(t *testing.T) {
 	// Up to date: running again must not re-apply the ALTER, which would fail.
 	if err := migrate(ctx, db, v2); err != nil {
 		t.Errorf("migrate when up to date: %v", err)
-	}
-}
-
-// A thread from schema 1 keeps its row and starts with no seen message.
-func TestMigrateThreadsFromV1(t *testing.T) {
-	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "sibot.db")
-	db := openRaw(t, path)
-	if err := migrate(ctx, db, migrations[:1]); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`INSERT INTO threads (team_id, channel_id, root_ts, session_id, created_at, last_active_at)
-VALUES ('T1', 'C1', '100.000001', 'sess_1', 0, 0)`); err != nil {
-		t.Fatal(err)
-	}
-	_ = db.Close()
-
-	s, _ := openAt(t, path)
-	got, err := s.Bot("").GetThread(ctx, key("100.000001"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.SessionID != "sess_1" || got.SeenTS != "" {
-		t.Errorf("thread = %+v", got)
 	}
 }
 

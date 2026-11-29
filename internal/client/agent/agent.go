@@ -36,23 +36,6 @@ type Client interface {
 	ListEvents(ctx context.Context, id SessionID, cursor string) (Page[Event], error)
 }
 
-// Provisioner is used only by `sibot provision`.
-type Provisioner interface {
-	FindEnvironmentByName(ctx context.Context, name string) (Environment, bool, error)
-	CreateEnvironment(ctx context.Context, def EnvironmentDef) (Environment, error)
-	// UpdateEnvironment edits the environment in place; its ID stays the same.
-	// Config fields left out of def keep their current values.
-	UpdateEnvironment(ctx context.Context, id string, def EnvironmentDef) (Environment, error)
-	// FindAgentByName ignores archived agents. More than one live agent with
-	// the name is an error, since provision couldn't tell which one is its own.
-	FindAgentByName(ctx context.Context, name string) (AgentRef, bool, error)
-	CreateAgent(ctx context.Context, def AgentDef) (AgentRef, error)
-	// UpdateAgent creates a new version of the agent rather than editing it
-	// in place. With base > 0 it fails with ErrConflict unless base is still
-	// the agent's current version; 0 updates unconditionally.
-	UpdateAgent(ctx context.Context, id string, def AgentDef, base int) (AgentRef, error)
-}
-
 type CreateSessionInput struct {
 	Agent         AgentRef
 	EnvironmentID string

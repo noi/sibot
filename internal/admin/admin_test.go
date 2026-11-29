@@ -1,0 +1,358 @@
+package admin
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/noi/sibot/internal/client/agent"
+	agentfake "github.com/noi/sibot/internal/client/agent/fake"
+	"github.com/noi/sibot/internal/client/chat"
+	chatfake "github.com/noi/sibot/internal/client/chat/fake"
+	"github.com/noi/sibot/internal/fleet"
+	"github.com/noi/sibot/internal/manage"
+	"github.com/noi/sibot/internal/secret"
+	"github.com/noi/sibot/internal/store"
+)
+
+type fakeFleet struct {
+	mu      sync.Mutex
+	running map[string]bool
+	reloads []string
+}
+
+func (f *fakeFleet) Start(id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.running[id] = true
+	return nil
+}
+
+func (f *fakeFleet) Stop(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.running, id)
+}
+
+func (f *fakeFleet) Reload(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reloads = append(f.reloads, id)
+	return nil
+}
+
+func (f *fakeFleet) Status(id string) fleet.Status {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.running[id] {
+		return fleet.Status{State: fleet.Running}
+	}
+	return fleet.Status{State: fleet.Stopped}
+}
+
+type harness struct {
+	t     *testing.T
+	srv   *httptest.Server
+	st    *store.Store
+	ag    *agentfake.Client
+	fleet *fakeFleet
+	// verifyErr makes every token check fail.
+	verifyErr error
+}
+
+func newHarness(t *testing.T) *harness {
+	t.Helper()
+	key, _ := secret.Parse(secret.Generate())
+	st, err := store.Open(context.Background(), store.Config{Path: store.Memory, Key: key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	h := &harness{t: t, st: st, ag: agentfake.New(), fleet: &fakeFleet{running: map[string]bool{}}}
+	s := New(Config{
+		Store: st, Manage: manage.New(st, h.ag, h.ag, nil), Fleet: h.fleet, Agent: h.ag,
+		NewChat: func(tok store.SlackTokens) (chat.Client, error) {
+			c := chatfake.New()
+			c.SetIdentity(chat.Identity{TeamID: "T1", TeamName: "Sandbox", TeamDomain: "sandbox", BotUserID: "U0BOT", BotUserName: "bot", AppID: "A-" + strings.TrimPrefix(tok.BotToken, "xoxb-")}, h.verifyErr)
+			return c, nil
+		},
+		Logger: slog.New(slog.DiscardHandler),
+	})
+	h.srv = httptest.NewServer(s)
+	t.Cleanup(h.srv.Close)
+	return h
+}
+
+func (h *harness) req(method, path string, body any, hdr map[string]string) (int, string) {
+	h.t.Helper()
+	var r io.Reader
+	if body != nil {
+		raw, _ := json.Marshal(body)
+		r = bytes.NewReader(raw)
+	}
+	req, _ := http.NewRequest(method, h.srv.URL+path, r)
+	req.Header.Set("Content-Type", "application/json")
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	if hdr["Host"] != "" {
+		req.Host = hdr["Host"]
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	out, _ := io.ReadAll(res.Body)
+	return res.StatusCode, string(out)
+}
+
+func (h *harness) do(method, path string, body any) (int, string) {
+	h.t.Helper()
+	return h.req(method, path, body, nil)
+}
+
+func (h *harness) create(name string) string {
+	h.t.Helper()
+	code, body := h.do("POST", "/api/bots", map[string]any{
+		"name": name, "model": "claude-opus-5-5", "tools": []string{"bash"}, "prompt": "Be brief.",
+		"channels": []map[string]string{{"id": "C0GENERAL", "name": "general"}},
+		"slack":    map[string]string{"botToken": "xoxb-" + name, "appToken": "xapp-" + name},
+	})
+	if code != http.StatusCreated {
+		h.t.Fatalf("create %s: %d %s", name, code, body)
+	}
+	var b struct{ ID string }
+	_ = json.Unmarshal([]byte(body), &b)
+	return b.ID
+}
+
+func TestCheckAddr(t *testing.T) {
+	for _, ok := range []string{"127.0.0.1:8484", "[::1]:8484", "localhost:8484", "127.0.0.2:1"} {
+		if err := CheckAddr(ok); err != nil {
+			t.Errorf("CheckAddr(%q): %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"0.0.0.0:8484", ":8484", "192.168.1.2:8484", "example.com:80", "8484"} {
+		if err := CheckAddr(bad); err == nil {
+			t.Errorf("CheckAddr(%q): no error", bad)
+		}
+	}
+}
+
+func TestRequestChecks(t *testing.T) {
+	h := newHarness(t)
+	for name, tt := range map[string]struct {
+		method string
+		hdr    map[string]string
+		want   int
+	}{
+		"rebinding host":    {"GET", map[string]string{"Host": "evil.example:8484"}, http.StatusForbidden},
+		"other origin":      {"PUT", map[string]string{"Origin": "http://evil.example"}, http.StatusForbidden},
+		"cross site":        {"PUT", map[string]string{"Sec-Fetch-Site": "cross-site"}, http.StatusForbidden},
+		"form post":         {"PUT", map[string]string{"Content-Type": "application/x-www-form-urlencoded"}, http.StatusForbidden},
+		"plain read":        {"GET", nil, http.StatusOK},
+		"same-origin write": {"PUT", map[string]string{"Sec-Fetch-Site": "same-origin"}, http.StatusOK},
+	} {
+		var body any
+		if tt.method == "PUT" {
+			body = map[string]string{"threadIdleArchive": "72h", "defaultModel": "claude-opus-5-5"}
+		}
+		if code, out := h.req(tt.method, "/api/settings", body, tt.hdr); code != tt.want {
+			t.Errorf("%s: %d %s, want %d", name, code, out, tt.want)
+		}
+	}
+}
+
+func TestCreateBot(t *testing.T) {
+	h := newHarness(t)
+	id := h.create("alpha")
+	code, body := h.do("GET", "/api/bots/"+id, nil)
+	if code != http.StatusOK {
+		t.Fatalf("get: %d %s", code, body)
+	}
+	for _, want := range []string{`"complete":true`, `"status":"stopped"`, `"teamId":"T1"`, `"botTokenSet":true`,
+		`"type":"limited"`, `"allowedHosts":[]`, `"enabled":false`, `"prompt":"Be brief."`, `"id":"C0GENERAL"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("bot JSON lacks %s:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "xoxb-") || strings.Contains(body, "xapp-") {
+		t.Error("a token is in the response")
+	}
+
+	// The same Slack app can't back two bots, and nothing is made for the second.
+	agents := h.ag.AgentCount()
+	code, body = h.do("POST", "/api/bots", map[string]any{
+		"name": "beta", "model": "m", "slack": map[string]string{"botToken": "xoxb-alpha", "appToken": "xapp-alpha"},
+	})
+	if code != http.StatusConflict || h.ag.AgentCount() != agents {
+		t.Errorf("same app: %d %s, %d agents", code, body, h.ag.AgentCount())
+	}
+	_, body = h.do("POST", "/api/slack/verify", map[string]string{"botToken": "xoxb-alpha", "appToken": "xapp-alpha"})
+	if !strings.Contains(body, `"ok":false`) || !strings.Contains(body, "alpha") {
+		t.Errorf("verify a taken app: %s", body)
+	}
+
+	h.verifyErr = errors.New("invalid_auth")
+	code, body = h.do("POST", "/api/bots", map[string]any{
+		"name": "gamma", "model": "m", "slack": map[string]string{"botToken": "xoxb-gamma", "appToken": "xapp-gamma"},
+	})
+	if code != http.StatusBadRequest || !strings.Contains(body, "invalid_auth") || h.ag.AgentCount() != agents {
+		t.Errorf("bad tokens: %d %s", code, body)
+	}
+
+	code, body = h.do("POST", "/api/bots", map[string]any{"name": "x", "unknown": 1})
+	if code != http.StatusBadRequest {
+		t.Errorf("unknown field: %d %s", code, body)
+	}
+}
+
+func TestEditBot(t *testing.T) {
+	h := newHarness(t)
+	id := h.create("alpha")
+
+	code, body := h.do("PATCH", "/api/bots/"+id, map[string]any{"description": "helps", "threadIdleArchive": "30m"})
+	if code != http.StatusOK || !strings.Contains(body, `"threadIdleArchive":"30m"`) || !strings.Contains(body, `"description":"helps"`) {
+		t.Errorf("patch: %d %s", code, body)
+	}
+	if code, _ := h.do("PATCH", "/api/bots/"+id, map[string]any{"threadIdleArchive": "30s"}); code != http.StatusBadRequest {
+		t.Errorf("idle 30s: %d", code)
+	}
+	if code, body := h.do("PATCH", "/api/bots/"+id, map[string]any{"threadIdleArchive": ""}); code != http.StatusOK || !strings.Contains(body, `"threadIdleArchive":null`) {
+		t.Errorf("inherit: %d %s", code, body)
+	}
+
+	code, body = h.do("POST", "/api/bots/"+id+"/agent/versions", map[string]any{"model": "claude-sonnet-5-5", "tools": []string{"bash"}, "prompt": "v2", "summary": "s", "baseVersion": 1})
+	if code != http.StatusOK || !strings.Contains(body, `"version":2`) {
+		t.Errorf("save version: %d %s", code, body)
+	}
+	code, body = h.do("POST", "/api/bots/"+id+"/agent/versions", map[string]any{"model": "m", "prompt": "v3", "baseVersion": 1})
+	if code != http.StatusConflict {
+		t.Errorf("stale save: %d %s", code, body)
+	}
+	if code, body := h.do("PUT", "/api/bots/"+id+"/agent/pin", map[string]any{"version": 1}); code != http.StatusOK || !strings.Contains(body, `"pinnedVersion":1`) {
+		t.Errorf("pin: %d %s", code, body)
+	}
+
+	code, body = h.do("PUT", "/api/bots/"+id+"/environment/networking", map[string]any{"type": "limited", "allowedHosts": []string{"https://x.com"}})
+	if code != http.StatusBadRequest {
+		t.Errorf("bad host: %d %s", code, body)
+	}
+	code, body = h.do("PUT", "/api/bots/"+id+"/environment/networking", map[string]any{"type": "limited", "allowedHosts": []string{"api.github.com"}})
+	if code != http.StatusOK || !strings.Contains(body, `"allowedHosts":["api.github.com"]`) {
+		t.Errorf("networking: %d %s", code, body)
+	}
+
+	code, body = h.do("PUT", "/api/bots/"+id+"/memory", map[string]any{"enabled": true, "access": "read_only", "instructions": "notes"})
+	if code != http.StatusOK || !strings.Contains(body, `"access":"read_only"`) {
+		t.Errorf("memory: %d %s", code, body)
+	}
+	if code, _ := h.do("PUT", "/api/bots/"+id+"/channels", []map[string]string{{"id": "not-a-channel"}}); code != http.StatusBadRequest {
+		t.Errorf("bad channel: %d", code)
+	}
+	if code, body := h.do("PUT", "/api/bots/"+id+"/users", []map[string]string{{"id": "U0ALICE", "name": "alice"}}); code != http.StatusOK || !strings.Contains(body, `"U0ALICE"`) {
+		t.Errorf("users: %d %s", code, body)
+	}
+	h.fleet.mu.Lock()
+	reloads := len(h.fleet.reloads)
+	h.fleet.mu.Unlock()
+	if reloads < 5 {
+		t.Errorf("reloads = %d, want one per change that affects a running bot", reloads)
+	}
+}
+
+func TestStartStopDelete(t *testing.T) {
+	h := newHarness(t)
+	id := h.create("alpha")
+	if code, body := h.do("POST", "/api/bots/"+id+"/start", map[string]any{}); code != http.StatusOK || !strings.Contains(body, `"status":"running"`) {
+		t.Errorf("start: %d %s", code, body)
+	}
+	if b, _ := h.st.GetBot(context.Background(), id); !b.Enabled {
+		t.Error("not enabled after start")
+	}
+	if code, body := h.do("POST", "/api/bots/"+id+"/stop", map[string]any{}); code != http.StatusOK || !strings.Contains(body, `"status":"stopped"`) {
+		t.Errorf("stop: %d %s", code, body)
+	}
+
+	b, _ := h.st.GetBot(context.Background(), id)
+	if code, _ := h.do("DELETE", "/api/bots/"+id+"?deleteMemory=true", nil); code != http.StatusNoContent {
+		t.Fatalf("delete: %d", code)
+	}
+	if _, _, exists := h.ag.MemoryStore(b.MemoryStoreID); exists {
+		t.Error("memory store not deleted")
+	}
+	if code, _ := h.do("GET", "/api/bots/"+id, nil); code != http.StatusNotFound {
+		t.Errorf("get after delete: %d", code)
+	}
+}
+
+func TestThreads(t *testing.T) {
+	h := newHarness(t)
+	id := h.create("alpha")
+	ctx := context.Background()
+	sess, _ := h.ag.CreateSession(ctx, agent.CreateSessionInput{})
+	k := store.ThreadKey{TeamID: "T1", ChannelID: "C0GENERAL", RootTS: "1.1"}
+	if _, err := h.st.Bot(id).CreateThread(ctx, k, sess.ID, "U0ALICE"); err != nil {
+		t.Fatal(err)
+	}
+	_, body := h.do("GET", "/api/threads", nil)
+	if !strings.Contains(body, `"status":"active"`) || !strings.Contains(body, `"botId":"`+id+`"`) {
+		t.Errorf("threads: %s", body)
+	}
+	if code, _ := h.do("POST", "/api/threads/"+string(sess.ID)+"/archive", map[string]any{}); code != http.StatusNoContent {
+		t.Fatalf("archive: %d", code)
+	}
+	if s, _ := h.ag.GetSession(ctx, sess.ID); s.Status != agent.StatusArchived {
+		t.Errorf("session %s", s.Status)
+	}
+	if th, _ := h.st.Bot(id).GetThread(ctx, k); !th.Archived() {
+		t.Error("thread not marked archived")
+	}
+	if code, _ := h.do("GET", "/api/threads?limit=0", nil); code != http.StatusBadRequest {
+		t.Errorf("limit 0: %d", code)
+	}
+}
+
+func TestSettings(t *testing.T) {
+	h := newHarness(t)
+	_, body := h.do("GET", "/api/settings", nil)
+	if !strings.Contains(body, `"threadIdleArchive":"3d"`) || !strings.Contains(body, `"defaultModel":"claude-opus-5-5"`) {
+		t.Errorf("defaults: %s", body)
+	}
+	if code, body := h.do("PUT", "/api/settings", map[string]string{"threadIdleArchive": "90m", "defaultModel": "claude-sonnet-5-5"}); code != http.StatusOK || !strings.Contains(body, `"90m"`) {
+		t.Errorf("save: %d %s", code, body)
+	}
+	_, body = h.do("GET", "/api/defaults", nil)
+	if !strings.Contains(body, `"model":"claude-sonnet-5-5"`) || !strings.Contains(body, `"fixedPrompt":"## Messages from Slack`) {
+		t.Errorf("defaults: %.300s", body)
+	}
+}
+
+func TestDuration(t *testing.T) {
+	for in, want := range map[string]time.Duration{"1m": time.Minute, "90m": 90 * time.Minute, "72h": 72 * time.Hour, "7d": 7 * 24 * time.Hour} {
+		got, err := parseDuration(in)
+		if err != nil || got != want {
+			t.Errorf("parseDuration(%q) = %v, %v", in, got, err)
+		}
+	}
+	for _, bad := range []string{"", "0m", "1.5h", "72", "1w", "-1h"} {
+		if _, err := parseDuration(bad); err == nil {
+			t.Errorf("parseDuration(%q): no error", bad)
+		}
+	}
+	for d, want := range map[time.Duration]string{90 * time.Minute: "90m", 72 * time.Hour: "3d", 5 * time.Hour: "5h"} {
+		if got := formatDuration(d); got != want {
+			t.Errorf("formatDuration(%v) = %q, want %q", d, got, want)
+		}
+	}
+}

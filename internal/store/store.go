@@ -1,7 +1,7 @@
-// Package store keeps sibot's state in SQLite: which session belongs to which
-// Slack thread, which Slack events were already handled, and what
-// `sibot provision` created. Callers see only the app's own types; SQL and the
-// driver stay inside this package.
+// Package store keeps sibot's state in SQLite: the bots, their sealed Slack
+// tokens and the IDs of their Claude resources, which session belongs to
+// which Slack thread, and which Slack events were already handled. Callers
+// see only the app's own types; SQL and the driver stay inside this package.
 package store
 
 import (
@@ -57,7 +57,7 @@ type Store struct {
 }
 
 // busyTimeout is how long a write waits for another process holding the
-// write lock (e.g. `sibot provision` while the bot runs) before failing.
+// write lock (e.g. the sqlite3 CLI) before failing.
 const busyTimeout = 5 * time.Second
 
 func Open(ctx context.Context, cfg Config) (*Store, error) {
@@ -109,7 +109,7 @@ func Open(ctx context.Context, cfg Config) (*Store, error) {
 func dsn(path string) string {
 	q := url.Values{}
 	q.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", busyTimeout.Milliseconds()))
-	// WAL lets readers in other processes (sqlite3 CLI, provision) work while
+	// WAL lets readers in other processes (the sqlite3 CLI) work while
 	// the bot writes. A Memory database ignores it.
 	q.Add("_pragma", "journal_mode(WAL)")
 	// In WAL mode NORMAL can lose the last commits on power loss but never

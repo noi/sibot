@@ -3,150 +3,187 @@ package main
 import (
 	"bytes"
 	"context"
-	"errors"
+	"encoding/json"
 	"io"
 	"log/slog"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
-	"github.com/noi/sibot/internal/client/agent/fake"
+	"github.com/noi/sibot/internal/bot"
+	agentfake "github.com/noi/sibot/internal/client/agent/fake"
 	"github.com/noi/sibot/internal/client/chat"
 	chatfake "github.com/noi/sibot/internal/client/chat/fake"
-	"github.com/noi/sibot/internal/config"
+	"github.com/noi/sibot/internal/fleet"
 	"github.com/noi/sibot/internal/secret"
 	"github.com/noi/sibot/internal/store"
 )
 
-// repoConfig points at the repository's own definition files, with the
-// database in a temp dir.
-func repoConfig(t *testing.T) config.Config {
-	t.Helper()
-	cfg := config.Default(filepath.Join("..", ".."))
-	cfg.DBPath = filepath.Join(t.TempDir(), "sibot.db")
-	return cfg
-}
+func env(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
 
-func TestRunBeforeProvision(t *testing.T) {
-	err := runBot(context.Background(), repoConfig(t))
-	if err == nil || !strings.Contains(err.Error(), `run "sibot provision" first`) {
-		t.Errorf("err = %v", err)
-	}
-}
-
-func TestProvisionThenRun(t *testing.T) {
+func TestRunRefuses(t *testing.T) {
 	ctx := context.Background()
-	cfg := repoConfig(t)
-	api := fake.New()
-
-	var out bytes.Buffer
-	if err := runProvision(ctx, cfg, api, &out); err != nil {
-		t.Fatal(err)
+	key := secret.Generate()
+	db := filepath.Join(t.TempDir(), "sibot.db")
+	for name, tt := range map[string]struct {
+		args []string
+		env  map[string]string
+		want string
+	}{
+		"public address": {[]string{"-admin-addr", "0.0.0.0:8484"}, map[string]string{"ANTHROPIC_API_KEY": "k", secret.EnvKey: key}, "isn't loopback"},
+		"no master key":  {nil, map[string]string{"ANTHROPIC_API_KEY": "k"}, "sibot keygen"},
+		"no API key":     {nil, map[string]string{secret.EnvKey: key}, "ANTHROPIC_API_KEY"},
+	} {
+		tt.env["SIBOT_DB"] = db
+		err := run(ctx, append([]string{"run"}, tt.args...), io.Discard, env(tt.env))
+		if err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%s: err = %v, want one mentioning %q", name, err, tt.want)
+		}
 	}
-	if !strings.Contains(out.String(), "agent sibot-assistant (agent_") || strings.Count(out.String(), ": created") != 2 {
-		t.Errorf("output:\n%s", out.String())
-	}
-
-	out.Reset()
-	if err := runProvision(ctx, cfg, api, &out); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Count(out.String(), ": unchanged") != 2 {
-		t.Errorf("second run output:\n%s", out.String())
-	}
-
-	t.Setenv("ANTHROPIC_API_KEY", "")
-	if err := runBot(ctx, cfg); err == nil || !strings.Contains(err.Error(), "ANTHROPIC_API_KEY") {
-		t.Errorf("run without API key: err = %v", err)
-	}
-	t.Setenv("ANTHROPIC_API_KEY", "test-key")
-	t.Setenv("SLACK_BOT_TOKEN", "xapp-swapped")
-	t.Setenv("SLACK_APP_TOKEN", "xoxb-swapped")
-	if err := runBot(ctx, cfg); err == nil || !strings.Contains(err.Error(), "swapped") {
-		t.Errorf("run with swapped Slack tokens: err = %v", err)
+	if err := run(ctx, []string{"provision"}, io.Discard, env(nil)); err == nil || !strings.Contains(err.Error(), "admin UI") {
+		t.Errorf("provision: err = %v", err)
 	}
 }
 
+func TestParseRunFlags(t *testing.T) {
+	f, err := parseRunFlags(nil, env(map[string]string{"SIBOT_DB": "/data/sibot.db", "SIBOT_ADMIN_ADDR": "[::1]:9000"}))
+	if err != nil || f.db != "/data/sibot.db" || f.adminAddr != "[::1]:9000" {
+		t.Errorf("from env: %+v, %v", f, err)
+	}
+	f, err = parseRunFlags([]string{"-db", "x.db"}, env(map[string]string{"SIBOT_DB": "/data/sibot.db"}))
+	if err != nil || f.db != "x.db" || f.adminAddr != defaultAdminAddr {
+		t.Errorf("flag over env: %+v, %v", f, err)
+	}
+}
+
+type e2e struct {
+	t    *testing.T
+	base string
+	ag   *agentfake.Client
+
+	mu    sync.Mutex
+	chats map[string]*chatfake.Client
+}
+
+func (e *e2e) do(method, path string, body any) (int, []byte) {
+	e.t.Helper()
+	var r io.Reader
+	if body != nil {
+		raw, _ := json.Marshal(body)
+		r = bytes.NewReader(raw)
+	}
+	req, _ := http.NewRequest(method, e.base+path, r)
+	req.Header.Set("Content-Type", "application/json")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	out, _ := io.ReadAll(res.Body)
+	return res.StatusCode, out
+}
+
+func (e *e2e) chat(botToken string) *chatfake.Client {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.chats[botToken]
+}
+
+// A bot made, started and stopped through the admin API answers a mention
+// in its channel.
 func TestServe(t *testing.T) {
-	ctx := context.Background()
-	cfg := repoConfig(t)
-	cfg.AllowedChannels = []config.Channel{{ID: "C1", Mode: config.ModeThread}}
-	api := fake.New()
-	if err := runProvision(ctx, cfg, api, io.Discard); err != nil {
-		t.Fatal(err)
-	}
-	st, err := store.Open(ctx, store.Config{Path: cfg.DBPath})
+	ctx, cancel := context.WithCancel(context.Background())
+	key, _ := secret.Parse(secret.Generate())
+	st, err := store.Open(ctx, store.Config{Path: filepath.Join(t.TempDir(), "sibot.db"), Key: key, Exclusive: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = st.Close() }()
-	p, err := st.GetProvision(ctx, cfg.Agent)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	ch := chatfake.New()
-	runCtx, cancel := context.WithCancel(ctx)
-	done := make(chan error, 1)
-	go func() { done <- serve(runCtx, cfg, p, api, ch, st.Bot(""), slog.New(slog.DiscardHandler)) }()
-	for _, m := range []chat.Inbound{
-		{EventID: "Ev1", TeamID: "T1", ChannelID: "C1", TS: "1.1", UserID: "U1", Text: "hi"},
-		{EventID: "Ev2", TeamID: "T1", ChannelID: "C1", TS: "1.2", UserID: "U1", Text: "again"},
-	} {
-		if err := ch.Deliver(ctx, m); err != nil {
-			t.Fatal(err)
+	e := &e2e{t: t, base: "http://" + ln.Addr().String(), ag: agentfake.New(), chats: map[string]*chatfake.Client{}}
+	newChat := func(tok store.SlackTokens) (chat.Client, error) {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if c, ok := e.chats[tok.BotToken]; ok {
+			return c, nil
 		}
+		c := chatfake.New()
+		c.SetIdentity(chat.Identity{TeamID: "T1", TeamName: "Sandbox", TeamDomain: "sandbox", BotUserID: "U0BOT", BotUserName: "alpha", AppID: "A-" + tok.BotToken}, nil)
+		e.chats[tok.BotToken] = c
+		return c, nil
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- serve(ctx, deps{store: st, api: e.ag, agent: e.ag, newChat: newChat, listener: ln, log: slog.New(slog.DiscardHandler),
+			fleet: func(c *fleet.Config) { c.Bot = func(b *bot.Config) { b.UpdateInterval = time.Millisecond } }})
+	}()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("serve: %v", err)
+		}
+	}()
+
+	code, body := e.do("POST", "/api/bots", map[string]any{
+		"name": "alpha", "model": "claude-opus-5-5", "tools": []string{"bash"}, "prompt": "Be brief.",
+		"channels": []map[string]string{{"id": "C0GENERAL", "name": "general"}},
+		"slack":    map[string]string{"botToken": "xoxb-alpha", "appToken": "xapp-alpha"},
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("create: %d %s", code, body)
+	}
+	var b struct {
+		ID, Status string
+		Complete   bool
+	}
+	_ = json.Unmarshal(body, &b)
+	if !b.Complete || b.Status != "stopped" {
+		t.Fatalf("created bot: %s", body)
+	}
+
+	if code, body := e.do("POST", "/api/bots/"+b.ID+"/start", map[string]any{}); code != http.StatusOK {
+		t.Fatalf("start: %d %s", code, body)
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		ms := ch.Messages()
-		if len(ms) == 2 && strings.Contains(ms[0].Content.Markdown+ms[1].Content.Markdown, "hi") &&
-			strings.Contains(ms[0].Content.Markdown+ms[1].Content.Markdown, "again") {
+		_, body := e.do("GET", "/api/bots/"+b.ID, nil)
+		if strings.Contains(string(body), `"status":"running"`) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("no reply: %+v", ms)
+			t.Fatalf("not running: %s", body)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	cancel()
-	if err := <-done; err != nil {
+	dctx, dcancel := context.WithTimeout(ctx, 5*time.Second)
+	defer dcancel()
+	if err := e.chat("xoxb-alpha").Deliver(dctx, chat.Inbound{EventID: "Ev1", TeamID: "T1", ChannelID: "C0GENERAL", TS: "1.1", UserID: "U1", Text: "<@U0BOT> hi"}); err != nil {
 		t.Fatal(err)
 	}
-
-	turns := api.Turns()
-	if len(turns) != 2 {
-		t.Fatalf("turns = %+v", turns)
-	}
-	for _, turn := range turns {
-		s, err := api.GetSession(ctx, turn.Session)
-		if err != nil || s.Agent != p.Agent || s.EnvironmentID != p.EnvironmentID {
-			t.Errorf("session = %+v, %v; want provisioned agent %+v and environment %s", s, err, p.Agent, p.EnvironmentID)
+	for len(e.ag.Turns()) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("no turn")
 		}
+		time.Sleep(5 * time.Millisecond)
 	}
-}
-
-func TestParseFlags(t *testing.T) {
-	t.Chdir(t.TempDir())
-	cfg, err := parseFlags("run", nil)
-	if err != nil || !reflect.DeepEqual(cfg, config.Default(".")) {
-		t.Errorf("no config.yaml: %+v, %v", cfg, err)
-	}
-	if _, err := parseFlags("run", []string{"-config", "missing.yaml"}); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("explicit missing config: err = %v", err)
-	}
-	if _, err := parseFlags("run", []string{"extra"}); err == nil {
-		t.Error("extra argument: no error")
+	_, body = e.do("GET", "/api/threads?botId="+b.ID, nil)
+	if !strings.Contains(string(body), `"startedBy":"U1"`) {
+		t.Errorf("threads: %s", body)
 	}
 
-	if err := os.WriteFile("config.yaml", []byte("agent: other\n"), 0o644); err != nil {
-		t.Fatal(err)
+	if code, body := e.do("POST", "/api/bots/"+b.ID+"/stop", map[string]any{}); code != http.StatusOK || !strings.Contains(string(body), `"status":"stopped"`) {
+		t.Errorf("stop: %d %s", code, body)
 	}
-	if cfg, err := parseFlags("provision", nil); err != nil || cfg.Agent != "other" {
-		t.Errorf("default config.yaml: %+v, %v", cfg, err)
+	if code, body := e.do("DELETE", "/api/bots/"+b.ID, nil); code != http.StatusNoContent {
+		t.Errorf("delete: %d %s", code, body)
 	}
 }
 

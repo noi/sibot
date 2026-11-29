@@ -1,4 +1,4 @@
-// Package claude implements agent.Client and agent.Provisioner on top of
+// Package claude implements agent.Client and agent.Resources on top of
 // anthropic-sdk-go. It is the only package allowed to import the SDK.
 package claude
 

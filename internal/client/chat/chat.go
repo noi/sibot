@@ -70,7 +70,20 @@ func (m Inbound) RootTS() string {
 // 3-second deadline doesn't apply here.
 type Handler func(ctx context.Context, m Inbound)
 
+// Identity is who a pair of tokens belongs to.
+type Identity struct {
+	TeamID, TeamName string
+	// TeamDomain is the workspace's subdomain, e.g. "sandbox" for
+	// sandbox.slack.com.
+	TeamDomain             string
+	BotUserID, BotUserName string
+	BotID, AppID           string
+}
+
 type Client interface {
+	// Verify checks the client's credentials without connecting, and says
+	// which app and workspace they belong to.
+	Verify(ctx context.Context) (Identity, error)
 	// Run calls h for each message that mentions the bot in a channel,
 	// thread replies included, and blocks until ctx is done. Direct
 	// messages are not delivered. Whether it uses Socket Mode or the Events

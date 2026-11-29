@@ -276,3 +276,27 @@ func TestThreadsPerBot(t *testing.T) {
 		t.Error("bot b: Ev1 seen by bot a counted as seen")
 	}
 }
+
+func TestExclusive(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "sibot.db")
+	a, err := Open(ctx, Config{Path: path, Exclusive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(ctx, Config{Path: path, Exclusive: true}); !errors.Is(err, ErrLocked) {
+		t.Errorf("second exclusive Open: err = %v, want ErrLocked", err)
+	}
+	// Tools that only read or provision don't take the lock.
+	shared, err := Open(ctx, Config{Path: path})
+	if err != nil {
+		t.Fatalf("non-exclusive Open beside an exclusive one: %v", err)
+	}
+	_ = shared.Close()
+	_ = a.Close()
+	b, err := Open(ctx, Config{Path: path, Exclusive: true})
+	if err != nil {
+		t.Fatalf("exclusive Open after the first closed: %v", err)
+	}
+	_ = b.Close()
+}

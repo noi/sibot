@@ -449,6 +449,38 @@ func TestNotAllowed(t *testing.T) {
 	}
 }
 
+// Reconfigure changes who is answered without dropping the connection.
+func TestReconfigure(t *testing.T) {
+	h := newHarness(t, func(c *Config) { c.Channels = nil })
+	h.start()
+	h.mention("hi")
+	h.idle()
+	if len(h.ag.Turns()) != 0 {
+		t.Fatal("answered before the channel was added")
+	}
+	err := h.bot.Reconfigure(Settings{
+		Channels:     map[string]Channel{channel: {Mode: ModeThread, Session: spec}},
+		AllowedUsers: []string{"U1"},
+		IdleArchive:  time.Hour,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.deliver(chat.Inbound{UserID: "U2", TS: rootTS, Text: "<@UBOT> hi"})
+	h.idle()
+	if len(h.ag.Turns()) != 0 {
+		t.Fatal("answered a user not in the new allowed users")
+	}
+	h.mention("hi again")
+	h.idle()
+	if len(h.ag.Turns()) != 1 {
+		t.Errorf("turns = %+v, want one after adding the channel", h.ag.Turns())
+	}
+	if err := h.bot.Reconfigure(Settings{IdleArchive: 0}); err == nil {
+		t.Error("Reconfigure without IdleArchive: no error")
+	}
+}
+
 func TestNoChannelsAnswersNoOne(t *testing.T) {
 	h := newHarness(t, func(c *Config) { c.Channels = nil })
 	h.start()

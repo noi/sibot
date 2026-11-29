@@ -467,3 +467,36 @@ func TestRunAuthFailure(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+func TestVerify(t *testing.T) {
+	s := newStubSlack(t, map[string]string{
+		"auth.test": authTestJSON,
+		"bots.info": `{"ok":true,"bot":{"id":"B0SIBOT","name":"sibot","app_id":"A0SIBOT","user_id":"U0SIBOT"}}`,
+	})
+	c := s.client(t, Config{})
+	got, err := c.Verify(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := chat.Identity{
+		TeamID: "T0SANDBOX", TeamName: "Sandbox", TeamDomain: "sandbox",
+		BotUserID: "U0SIBOT", BotUserName: "sibot", BotID: "B0SIBOT", AppID: "A0SIBOT",
+	}
+	if got != want {
+		t.Errorf("Verify = %+v, want %+v", got, want)
+	}
+	tokens := map[string]string{}
+	for _, r := range s.requests() {
+		tokens[r.path] = r.token
+	}
+	if tokens["/api/auth.test"] != testBotToken || tokens["/api/bots.info"] != testBotToken || tokens["/api/apps.connections.open"] != testAppToken {
+		t.Errorf("tokens by method = %v", tokens)
+	}
+}
+
+func TestVerifyBadToken(t *testing.T) {
+	s := newStubSlack(t, map[string]string{"auth.test": `{"ok":false,"error":"invalid_auth"}`})
+	if _, err := s.client(t, Config{}).Verify(context.Background()); err == nil || !strings.Contains(err.Error(), "invalid_auth") {
+		t.Errorf("err = %v, want invalid_auth", err)
+	}
+}

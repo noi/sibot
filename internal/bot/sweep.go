@@ -25,7 +25,7 @@ func (b *Bot) sweepLoop(ctx context.Context) {
 // sweep archives the sessions of idle threads and forgets old event IDs.
 // A failure is logged and retried on the next sweep.
 func (b *Bot) sweep(ctx context.Context) {
-	threads, err := b.store.ListIdleThreads(ctx, b.idle)
+	threads, err := b.store.ListIdleThreads(ctx, b.settings.Load().idle)
 	if err != nil {
 		b.log.ErrorContext(ctx, "bot: list idle threads", "err", err)
 	}

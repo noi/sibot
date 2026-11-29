@@ -1,0 +1,346 @@
+// Package fleet runs every enabled bot in the database in one process, each
+// with its own Slack connection, and starts, stops and reconfigures them
+// while the others keep running.
+package fleet
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/noi/sibot/internal/bot"
+	"github.com/noi/sibot/internal/client/agent"
+	"github.com/noi/sibot/internal/client/chat"
+	"github.com/noi/sibot/internal/store"
+)
+
+// Store is the part of *store.Store the fleet uses.
+type Store interface {
+	ListBots(ctx context.Context) ([]store.Bot, error)
+	GetBot(ctx context.Context, id string) (store.Bot, error)
+	GetSlackTokens(ctx context.Context, botID string) (store.SlackTokens, error)
+	ListChannels(ctx context.Context, botID string) ([]store.Channel, error)
+	ListUsers(ctx context.Context, botID string) ([]store.User, error)
+	GetSettings(ctx context.Context) (store.Settings, error)
+	Bot(id string) *store.BotStore
+}
+
+var _ Store = (*store.Store)(nil)
+
+// Sessions says what a bot's new sessions are created with: its agent
+// (version), environment and memory store.
+type Sessions func(ctx context.Context, botID string) (bot.SessionSpec, error)
+
+const (
+	DefaultMinBackoff = time.Second
+	DefaultMaxBackoff = 5 * time.Minute
+	// A bot that ran this long before failing starts over from MinBackoff.
+	stableAfter = time.Minute
+)
+
+type Config struct {
+	Store    Store
+	Agent    agent.Client
+	NewChat  func(store.SlackTokens) (chat.Client, error)
+	Sessions Sessions
+	Logger   *slog.Logger
+	// A bot whose connection fails is restarted after a delay that doubles
+	// from MinBackoff up to MaxBackoff.
+	MinBackoff, MaxBackoff time.Duration
+	// Bot adjusts each bot's Config before it is created (tests shorten
+	// its intervals).
+	Bot func(*bot.Config)
+}
+
+type State string
+
+const (
+	Stopped  State = "stopped"
+	Starting State = "starting"
+	Running  State = "running"
+	// Failed bots are retried while they stay enabled.
+	Failed State = "error"
+)
+
+type Status struct {
+	State State
+	// Message says why a bot Failed.
+	Message string
+	Since   time.Time
+}
+
+var ErrNotRunning = errors.New("fleet: not running")
+
+type Fleet struct {
+	cfg Config
+	log *slog.Logger
+
+	mu      sync.Mutex
+	ctx     context.Context // set by Run; nil until then and after
+	runners map[string]*runner
+	status  map[string]Status
+}
+
+type runner struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+	// bot is the bot.Bot currently running, nil between attempts.
+	bot *bot.Bot
+}
+
+func New(cfg Config) (*Fleet, error) {
+	if cfg.Store == nil || cfg.Agent == nil || cfg.NewChat == nil || cfg.Sessions == nil {
+		return nil, errors.New("fleet: Store, Agent, NewChat and Sessions are required")
+	}
+	if cfg.MinBackoff <= 0 {
+		cfg.MinBackoff = DefaultMinBackoff
+	}
+	if cfg.MaxBackoff < cfg.MinBackoff {
+		cfg.MaxBackoff = max(DefaultMaxBackoff, cfg.MinBackoff)
+	}
+	log := cfg.Logger
+	if log == nil {
+		log = slog.Default()
+	}
+	return &Fleet{cfg: cfg, log: log, runners: map[string]*runner{}, status: map[string]Status{}}, nil
+}
+
+// Run starts every enabled bot and blocks until ctx is done, then stops them
+// all and waits for their turns in progress to wrap up.
+func (f *Fleet) Run(ctx context.Context) error {
+	bots, err := f.cfg.Store.ListBots(ctx)
+	if err != nil {
+		return fmt.Errorf("fleet: %w", err)
+	}
+	f.mu.Lock()
+	if f.ctx != nil {
+		f.mu.Unlock()
+		return errors.New("fleet: already running")
+	}
+	f.ctx = ctx
+	for _, b := range bots {
+		if b.Enabled {
+			f.startLocked(b.ID)
+		}
+	}
+	f.mu.Unlock()
+
+	<-ctx.Done()
+
+	f.mu.Lock()
+	f.ctx = nil
+	runners := f.runners
+	f.runners = map[string]*runner{}
+	f.mu.Unlock()
+	for _, r := range runners {
+		r.cancel()
+	}
+	for _, r := range runners {
+		<-r.done
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for id := range runners {
+		f.setStatusLocked(id, Stopped, "")
+	}
+	return nil
+}
+
+// Start starts the bot, or restarts it if it is running, reading its tokens
+// and settings afresh. Use it after the tokens change; Reload is enough for
+// anything else.
+func (f *Fleet) Start(id string) error {
+	f.Stop(id)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.ctx == nil {
+		return ErrNotRunning
+	}
+	if _, ok := f.runners[id]; !ok { // a concurrent Start got here first
+		f.startLocked(id)
+	}
+	return nil
+}
+
+func (f *Fleet) startLocked(id string) {
+	ctx, cancel := context.WithCancel(f.ctx)
+	r := &runner{cancel: cancel, done: make(chan struct{})}
+	f.runners[id] = r
+	f.setStatusLocked(id, Starting, "")
+	go func() {
+		defer close(r.done)
+		f.loop(ctx, id, r)
+	}()
+}
+
+// Stop stops the bot and waits for its turns in progress to wrap up. It is a
+// no-op for a bot that isn't running.
+func (f *Fleet) Stop(id string) {
+	f.mu.Lock()
+	r := f.runners[id]
+	delete(f.runners, id)
+	f.mu.Unlock()
+	if r == nil {
+		return
+	}
+	r.cancel()
+	<-r.done
+	f.mu.Lock()
+	f.setStatusLocked(id, Stopped, "")
+	f.mu.Unlock()
+}
+
+// Reload applies the bot's channels, users, idle archive and session settings
+// to it while it runs, without reconnecting. It is a no-op for a bot that
+// isn't running; one between attempts picks them up when it starts again.
+func (f *Fleet) Reload(ctx context.Context, id string) error {
+	f.mu.Lock()
+	r := f.runners[id]
+	var b *bot.Bot
+	if r != nil {
+		b = r.bot
+	}
+	f.mu.Unlock()
+	if b == nil {
+		return nil
+	}
+	set, err := f.settings(ctx, id)
+	if err != nil {
+		return err
+	}
+	return b.Reconfigure(set)
+}
+
+// Status is Stopped for a bot the fleet never started.
+func (f *Fleet) Status(id string) Status {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if s, ok := f.status[id]; ok {
+		return s
+	}
+	return Status{State: Stopped}
+}
+
+func (f *Fleet) setStatusLocked(id string, s State, msg string) {
+	f.status[id] = Status{State: s, Message: msg, Since: time.Now()}
+}
+
+func (f *Fleet) setStatus(id string, s State, msg string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.setStatusLocked(id, s, msg)
+}
+
+// loop runs the bot until ctx is done, restarting it with backoff when its
+// connection fails.
+func (f *Fleet) loop(ctx context.Context, id string, r *runner) {
+	log := f.log.With("bot", id)
+	backoff := f.cfg.MinBackoff
+	for {
+		started := time.Now()
+		err := f.runOnce(ctx, id, r)
+		if ctx.Err() != nil {
+			return
+		}
+		if err == nil {
+			err = errors.New("the Slack connection closed")
+		}
+		if time.Since(started) >= stableAfter {
+			backoff = f.cfg.MinBackoff
+		}
+		log.ErrorContext(ctx, "fleet: bot stopped, restarting", "err", err, "in", backoff)
+		f.setStatus(id, Failed, err.Error())
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(backoff):
+		}
+		backoff = min(2*backoff, f.cfg.MaxBackoff)
+	}
+}
+
+func (f *Fleet) runOnce(ctx context.Context, id string, r *runner) error {
+	tok, err := f.cfg.Store.GetSlackTokens(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return errors.New("no Slack tokens saved")
+	} else if err != nil {
+		return err
+	}
+	ch, err := f.cfg.NewChat(tok)
+	if err != nil {
+		return err
+	}
+	set, err := f.settings(ctx, id)
+	if err != nil {
+		return err
+	}
+	cfg := bot.Config{
+		Agent:        f.cfg.Agent,
+		Chat:         ch,
+		Store:        f.cfg.Store.Bot(id),
+		Channels:     set.Channels,
+		AllowedUsers: set.AllowedUsers,
+		IdleArchive:  set.IdleArchive,
+		Logger:       f.log.With("bot", id),
+	}
+	if f.cfg.Bot != nil {
+		f.cfg.Bot(&cfg)
+	}
+	b, err := bot.New(cfg)
+	if err != nil {
+		return err
+	}
+	f.mu.Lock()
+	r.bot = b
+	f.setStatusLocked(id, Running, "")
+	f.mu.Unlock()
+	defer func() {
+		f.mu.Lock()
+		r.bot = nil
+		f.mu.Unlock()
+	}()
+	if len(set.Channels) == 0 {
+		f.log.WarnContext(ctx, "fleet: bot has no channels, so it will answer no one", "bot", id)
+	}
+	return b.Run(ctx)
+}
+
+func (f *Fleet) settings(ctx context.Context, id string) (bot.Settings, error) {
+	st := f.cfg.Store
+	b, err := st.GetBot(ctx, id)
+	if err != nil {
+		return bot.Settings{}, err
+	}
+	global, err := st.GetSettings(ctx)
+	if err != nil {
+		return bot.Settings{}, err
+	}
+	chs, err := st.ListChannels(ctx, id)
+	if err != nil {
+		return bot.Settings{}, err
+	}
+	users, err := st.ListUsers(ctx, id)
+	if err != nil {
+		return bot.Settings{}, err
+	}
+	set := bot.Settings{IdleArchive: global.ThreadIdleArchive, Channels: map[string]bot.Channel{}}
+	if b.ThreadIdleArchive > 0 {
+		set.IdleArchive = b.ThreadIdleArchive
+	}
+	if len(chs) > 0 {
+		spec, err := f.cfg.Sessions(ctx, id)
+		if err != nil {
+			return bot.Settings{}, fmt.Errorf("session settings: %w", err)
+		}
+		for _, c := range chs {
+			set.Channels[c.ID] = bot.Channel{Mode: bot.ModeThread, Session: spec}
+		}
+	}
+	for _, u := range users {
+		set.AllowedUsers = append(set.AllowedUsers, u.ID)
+	}
+	return set, nil
+}

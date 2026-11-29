@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -22,6 +23,10 @@ import (
 )
 
 var ErrNotFound = errors.New("store: not found")
+
+// ErrLocked is returned by Open with Exclusive when another process holds
+// the database.
+var ErrLocked = errors.New("store: another sibot is running on this database")
 
 // Memory is a Config.Path for tests: a fresh database that lives as long as
 // the Store.
@@ -36,13 +41,19 @@ type Config struct {
 	// Key seals and opens the secrets kept in the database. Without it the
 	// store works, but the methods that need it return ErrNoKey.
 	Key *secret.Key
+	// Exclusive makes Open fail with ErrLocked while another process has the
+	// database open with Exclusive. Running bots need it: Socket Mode spreads
+	// an app's events over its connections, so two processes running the
+	// same bots would each answer a random share of the messages.
+	Exclusive bool
 }
 
 type Store struct {
-	db  *sql.DB
-	now func() time.Time
-	log *slog.Logger
-	key *secret.Key
+	db   *sql.DB
+	now  func() time.Time
+	log  *slog.Logger
+	key  *secret.Key
+	lock *os.File
 }
 
 // busyTimeout is how long a write waits for another process holding the
@@ -57,8 +68,16 @@ func Open(ctx context.Context, cfg Config) (*Store, error) {
 	if strings.ContainsAny(cfg.Path, "?#") {
 		return nil, fmt.Errorf("store: path %q contains ? or #", cfg.Path)
 	}
+	var lock *os.File
+	if cfg.Exclusive && cfg.Path != Memory {
+		var err error
+		if lock, err = lockFile(cfg.Path + ".lock"); err != nil {
+			return nil, fmt.Errorf("store: %s: %w", cfg.Path, err)
+		}
+	}
 	db, err := sql.Open("sqlite", dsn(cfg.Path))
 	if err != nil {
+		closeLock(lock)
 		return nil, fmt.Errorf("store: open %s: %w", cfg.Path, err)
 	}
 	// One connection serializes the process's own reads and writes, so they
@@ -71,10 +90,11 @@ func Open(ctx context.Context, cfg Config) (*Store, error) {
 
 	if err := migrate(ctx, db, migrations); err != nil {
 		_ = db.Close()
+		closeLock(lock)
 		return nil, fmt.Errorf("store: %s: %w", cfg.Path, err)
 	}
 
-	s := &Store{db: db, now: cfg.Now, log: cfg.Logger, key: cfg.Key}
+	s := &Store{db: db, now: cfg.Now, log: cfg.Logger, key: cfg.Key, lock: lock}
 	if s.now == nil {
 		s.now = time.Now
 	}
@@ -104,7 +124,15 @@ func dsn(path string) string {
 }
 
 func (s *Store) Close() error {
-	return s.db.Close()
+	err := s.db.Close()
+	closeLock(s.lock)
+	return err
+}
+
+func closeLock(f *os.File) {
+	if f != nil {
+		_ = f.Close()
+	}
 }
 
 // Timestamps are stored as Unix milliseconds.

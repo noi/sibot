@@ -77,44 +77,17 @@ func TestToInbound(t *testing.T) {
 				}},
 			},
 		},
-		{
-			fixture: "message_im_root",
-			want: chat.Inbound{
-				EventID: "Ev0IM01", TeamID: "T0SANDBOX", ChannelID: "D0ALICE",
-				TS: "1764398000.000100", UserID: "U0ALICE", Text: "can you draft the release notes?", IsDM: true,
-			},
-		},
-		{
-			fixture: "message_im_thread_reply",
-			want: chat.Inbound{
-				EventID: "Ev0IM02", TeamID: "T0SANDBOX", ChannelID: "D0ALICE",
-				ThreadTS: "1764398000.000100", TS: "1764398100.000300", UserID: "U0ALICE", Text: "shorter, please", IsDM: true,
-			},
-		},
-		{
-			fixture: "message_im_with_link",
-			want: chat.Inbound{
-				EventID: "Ev0IM03", TeamID: "T0SANDBOX", ChannelID: "D0ALICE",
-				TS: "1764398200.000400", UserID: "U0ALICE", IsDM: true,
-				Text: "what happened in <https://sandbox.slack.com/archives/C0DEPLOY/p1764390000000100>?",
-				Links: []chat.Link{{
-					URL:       "https://sandbox.slack.com/archives/C0DEPLOY/p1764390000000100",
-					ChannelID: "C0DEPLOY", TS: "1764390000.000100",
-				}},
-			},
-		},
-		{
-			fixture: "message_im_file_share",
-			want: chat.Inbound{
-				EventID: "Ev0IM04", TeamID: "T0SANDBOX", ChannelID: "D0ALICE",
-				TS: "1764398300.000500", UserID: "U0ALICE", Text: "what does this error mean?", IsDM: true,
-			},
-		},
+		// The bot doesn't answer DMs; an app set up when it did is still
+		// subscribed to message.im.
+		{fixture: "message_im_root", drop: true},
+		{fixture: "message_im_thread_reply", drop: true},
+		{fixture: "message_im_with_link", drop: true},
+		{fixture: "message_im_file_share", drop: true},
 		{fixture: "message_im_from_self", drop: true},
 		{fixture: "message_im_changed", drop: true},
 		{fixture: "message_im_deleted", drop: true},
-		// Group DMs are out of scope; an app_mention in a DM would be the
-		// twin of a message.im (Slack says it doesn't send one).
+		// Group DMs are out of scope, and Slack says it doesn't send
+		// app_mention in DMs.
 		{fixture: "message_mpim", drop: true},
 		{fixture: "app_mention_in_dm", drop: true},
 		{fixture: "app_mention_edited", drop: true},

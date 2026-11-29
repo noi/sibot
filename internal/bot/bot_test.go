@@ -795,7 +795,6 @@ func TestNewValidates(t *testing.T) {
 		"no environment": func(c *Config) {
 			c.Channels[channel] = Channel{Mode: ModeThread, Session: SessionSpec{Agent: spec.Agent}}
 		},
-		"dm without session": func(c *Config) { c.DM = DM{Users: []string{"U1"}} },
 	} {
 		cfg := base()
 		mod(&cfg)

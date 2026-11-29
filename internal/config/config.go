@@ -25,8 +25,6 @@ type Config struct {
 	// AllowedUsers, when not empty, limits who the bot answers to. Empty
 	// means everyone who can post in an allowed channel.
 	AllowedUsers []string `yaml:"allowed_users"`
-	// DM is who may talk to the bot in a 1:1 direct message.
-	DM DM `yaml:"dm"`
 	// ThreadIdleArchive is how long a thread stays quiet before its session
 	// is archived.
 	ThreadIdleArchive time.Duration `yaml:"thread_idle_archive"`
@@ -39,22 +37,6 @@ type Config struct {
 type Channel struct {
 	ID   string `yaml:"id"`
 	Mode Mode   `yaml:"mode"`
-}
-
-// DM is off unless Enabled, and even then answers only AllowedUsers: unlike
-// the top-level allowed_users, an empty list means no one, because a DM
-// bypasses allowed_channels and nothing else would limit who uses the bot.
-type DM struct {
-	Enabled      bool     `yaml:"enabled"`
-	AllowedUsers []string `yaml:"allowed_users"`
-}
-
-// Users are the users whose DMs the bot answers.
-func (d DM) Users() []string {
-	if !d.Enabled {
-		return nil
-	}
-	return d.AllowedUsers
 }
 
 // Mode is how the bot holds sessions in a channel.
@@ -141,11 +123,6 @@ func (c *Config) validate() error {
 	for _, u := range c.AllowedUsers {
 		if u == "" {
 			return errors.New("allowed_users: empty user ID")
-		}
-	}
-	for _, u := range c.DM.AllowedUsers {
-		if u == "" {
-			return errors.New("dm.allowed_users: empty user ID")
 		}
 	}
 	return nil

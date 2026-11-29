@@ -78,9 +78,7 @@ func TestLoadErrors(t *testing.T) {
 		"allowed_channels: [{mode: thread}]\n",
 		"allowed_channels: [{id: C1}, {id: C1}]\n",
 		"allowed_users: ['']\n",
-		"dm: {enabled: true, allowed_users: ['']}\n",
-		"dm: {enabled: true, users: [U1]}\n",
-		"dm: true\n",
+		"dm: {enabled: true, allowed_users: [U1]}\n", // DMs were dropped
 		"thread_idle_archive: 72\n",
 		"thread_idle_archive: 30s\n",
 		"thread_idle_archive: -1h\n",
@@ -112,27 +110,5 @@ thread_idle_archive: 24h
 	}
 	if got.ThreadIdleArchive != 24*time.Hour {
 		t.Errorf("ThreadIdleArchive = %s", got.ThreadIdleArchive)
-	}
-}
-
-func TestLoadDM(t *testing.T) {
-	for _, tt := range []struct {
-		content string
-		want    []string
-	}{
-		{"", nil},
-		{"allowed_users: [U1]\n", nil},
-		{"dm: {allowed_users: [U1]}\n", nil},
-		{"dm: {enabled: true}\n", nil},
-		{"dm: {enabled: true, allowed_users: []}\n", []string{}},
-		{"dm: {enabled: true, allowed_users: [U1, U2]}\n", []string{"U1", "U2"}},
-	} {
-		got, err := config.Load(write(t, tt.content))
-		if err != nil {
-			t.Fatalf("Load(%q): %v", tt.content, err)
-		}
-		if users := got.DM.Users(); len(users) != len(tt.want) || len(tt.want) > 0 && !reflect.DeepEqual(users, tt.want) {
-			t.Errorf("Load(%q): DM.Users() = %v, want %v", tt.content, users, tt.want)
-		}
 	}
 }

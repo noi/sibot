@@ -73,7 +73,6 @@ func TestServe(t *testing.T) {
 	ctx := context.Background()
 	cfg := repoConfig(t)
 	cfg.AllowedChannels = []config.Channel{{ID: "C1", Mode: config.ModeThread}}
-	cfg.DM = config.DM{Enabled: true, AllowedUsers: []string{"U1"}}
 	api := fake.New()
 	if err := runProvision(ctx, cfg, api, io.Discard); err != nil {
 		t.Fatal(err)
@@ -94,7 +93,7 @@ func TestServe(t *testing.T) {
 	go func() { done <- serve(runCtx, cfg, p, api, ch, st, slog.New(slog.DiscardHandler)) }()
 	for _, m := range []chat.Inbound{
 		{EventID: "Ev1", TeamID: "T1", ChannelID: "C1", TS: "1.1", UserID: "U1", Text: "hi"},
-		{EventID: "Ev2", TeamID: "T1", ChannelID: "D1", TS: "1.2", UserID: "U1", Text: "dm", IsDM: true},
+		{EventID: "Ev2", TeamID: "T1", ChannelID: "C1", TS: "1.2", UserID: "U1", Text: "again"},
 	} {
 		if err := ch.Deliver(ctx, m); err != nil {
 			t.Fatal(err)
@@ -104,7 +103,7 @@ func TestServe(t *testing.T) {
 	for {
 		ms := ch.Messages()
 		if len(ms) == 2 && strings.Contains(ms[0].Content.Markdown+ms[1].Content.Markdown, "hi") &&
-			strings.Contains(ms[0].Content.Markdown+ms[1].Content.Markdown, "dm") {
+			strings.Contains(ms[0].Content.Markdown+ms[1].Content.Markdown, "again") {
 			break
 		}
 		if time.Now().After(deadline) {

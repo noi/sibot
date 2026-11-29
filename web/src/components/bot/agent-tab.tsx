@@ -1,0 +1,232 @@
+import { mockResolver } from "@/lib/form"
+import { ExternalLinkIcon, PinIcon, TriangleAlertIcon } from "lucide-react"
+import { useState } from "react"
+import { useForm } from "react-hook-form"
+import { toast } from "sonner"
+import { z } from "zod"
+
+import { Field, Mono } from "@/components/app/common"
+import { agentFieldsSchema } from "@/components/bot/agent"
+import { AgentFields } from "@/components/bot/agent-fields"
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { Input } from "@/components/ui/input"
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { useI18n } from "@/i18n"
+import { consoleAgentUrl, formatDate } from "@/lib/sibot"
+import { actions, latestVersion } from "@/mock/store"
+import type { AgentVersion, Bot } from "@/mock/types"
+
+const schema = agentFieldsSchema.extend({
+  summary: z.string().trim().min(1, "Say what changed; it shows in the version history."),
+})
+
+type Values = z.infer<typeof schema>
+
+function fromVersion(v: AgentVersion): Values {
+  return { model: v.model, tools: v.tools, systemPrompt: v.systemPrompt, summary: "" }
+}
+
+export function AgentTab({ bot }: { bot: Bot }) {
+  const latest = latestVersion(bot)
+  const form = useForm<Values>({ resolver: mockResolver(schema), defaultValues: fromVersion(latest) })
+  const [viewing, setViewing] = useState<AgentVersion | null>(null)
+  const pinned = bot.agent.pinnedVersion
+  const { lang, t } = useI18n()
+
+  return (
+    <div className="flex flex-col gap-6">
+      {bot.agent.changedOutside && (
+        <Alert className="border-amber-500/50 text-amber-800 dark:text-amber-300 [&>svg]:text-amber-600">
+          <TriangleAlertIcon />
+          <AlertTitle>{t("v{version} was made outside sibot", { version: latest.version })}</AlertTitle>
+          <AlertDescription className="text-amber-800/90 dark:text-amber-300/90">
+            {lang === "ja" ? (
+              <>
+                Console で <Mono className="text-inherit">{bot.agent.name}</Mono>{" "}
+                が変更されました。フォームにはそのバージョンが表示されています。ここで保存すると、表示中の内容から v
+                {latest.version + 1} が作成されます。
+              </>
+            ) : (
+              <>
+                Someone changed <Mono className="text-inherit">{bot.agent.name}</Mono> in the Console. The form shows
+                that version; saving here makes v{latest.version + 1} from what you see.
+              </>
+            )}
+          </AlertDescription>
+        </Alert>
+      )}
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex flex-wrap items-center gap-2">
+            {t("Agent")} <Badge variant="outline">v{latest.version}</Badge>
+          </CardTitle>
+          <CardDescription className="flex flex-wrap items-center gap-x-2">
+            <Mono>{bot.agent.name}</Mono>
+            <a
+              href={consoleAgentUrl(bot.agent.id)}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 text-xs underline"
+            >
+              Console <ExternalLinkIcon className="size-3" />
+            </a>
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <form
+            className="flex flex-col gap-4"
+            onSubmit={form.handleSubmit((v) => {
+              const version = actions.saveAgentVersion(bot.id, v)
+              toast.success(t("Saved as v{version}", { version }), {
+                description:
+                  pinned === null
+                    ? t("New sessions use it.")
+                    : t("New sessions stay on v{pinned} until you unpin.", { pinned }),
+              })
+              form.reset({ ...v, summary: "" })
+            })}
+          >
+            <AgentFields control={form.control} register={form.register} errors={form.formState.errors} />
+            <Field
+              htmlFor="agent-summary"
+              label={t("Change summary")}
+              error={form.formState.errors.summary?.message}
+              hint={t("Saving creates v{version}. Running sessions keep the version they started on.", {
+                version: latest.version + 1,
+              })}
+            >
+              <Input id="agent-summary" placeholder={t("e.g. Answer in shorter paragraphs")} {...form.register("summary")} />
+            </Field>
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={!form.formState.isDirty}
+                onClick={() => form.reset(fromVersion(latest))}
+              >
+                {t("Discard")}
+              </Button>
+              <Button type="submit" disabled={!form.formState.isDirty}>
+                {t("Save as v{version}", { version: latest.version + 1 })}
+              </Button>
+            </div>
+          </form>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>{t("Versions")}</CardTitle>
+          <CardDescription>
+            {pinned === null
+              ? t("New sessions use the latest version.")
+              : t("New sessions use v{pinned}, pinned. Unpin to follow the latest (v{latest}).", {
+                  pinned,
+                  latest: latest.version,
+                })}
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-3">
+          {pinned !== null && (
+            <div>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  actions.setPinnedVersion(bot.id, null)
+                  toast.success(t("Following the latest version"))
+                }}
+              >
+                {t("Use latest (v{version})", { version: latest.version })}
+              </Button>
+            </div>
+          )}
+          <div className="overflow-hidden rounded-lg border">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>{t("Version")}</TableHead>
+                  <TableHead>{t("Change")}</TableHead>
+                  <TableHead>{t("Model")}</TableHead>
+                  <TableHead />
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {bot.agent.versions.map((v) => {
+                  const inUse = pinned === null ? v.version === latest.version : v.version === pinned
+                  return (
+                    <TableRow key={v.version}>
+                      <TableCell className="align-top">
+                        <span className="inline-flex flex-wrap items-center gap-1">
+                          v{v.version}
+                          {inUse && <Badge variant="secondary">{t("in use")}</Badge>}
+                          {pinned === v.version && <PinIcon className="size-3" aria-label={t("pinned")} />}
+                        </span>
+                      </TableCell>
+                      <TableCell className="align-top whitespace-normal">
+                        <div>{v.summary}</div>
+                        <div className="text-muted-foreground text-xs">{formatDate(v.createdAt)}</div>
+                      </TableCell>
+                      <TableCell className="align-top">
+                        <Mono>{v.model}</Mono>
+                      </TableCell>
+                      <TableCell className="text-right align-top">
+                        <div className="flex justify-end gap-1">
+                          <Button variant="ghost" size="xs" onClick={() => setViewing(v)}>
+                            {t("View")}
+                          </Button>
+                          {pinned !== v.version && (
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              onClick={() => {
+                                actions.setPinnedVersion(bot.id, v.version)
+                                toast.success(t("Pinned to v{version}", { version: v.version }))
+                              }}
+                            >
+                              {t("Pin")}
+                            </Button>
+                          )}
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  )
+                })}
+              </TableBody>
+            </Table>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Dialog open={!!viewing} onOpenChange={(o) => !o && setViewing(null)}>
+        <DialogContent className="sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>v{viewing?.version}</DialogTitle>
+            <DialogDescription>
+              {viewing && `${viewing.summary} · ${formatDate(viewing.createdAt)}`}
+            </DialogDescription>
+          </DialogHeader>
+          {viewing && (
+            <div className="flex flex-col gap-3 text-sm">
+              <div className="flex flex-wrap items-center gap-2">
+                <Mono className="text-foreground">{viewing.model}</Mono>
+                {viewing.tools.map((tool) => (
+                  <Badge key={tool} variant="secondary" className="font-mono">
+                    {tool}
+                  </Badge>
+                ))}
+              </div>
+              <pre className="bg-muted max-h-96 overflow-auto rounded-lg p-4 font-mono text-xs whitespace-pre-wrap">
+                {viewing.systemPrompt}
+              </pre>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+    </div>
+  )
+}

@@ -13,6 +13,10 @@ vendor/
 bin/
 dist/
 
+# sibot state (SQLite and its WAL files)
+sibot.db
+sibot.db-*
+
 # Environment
 .env
 .env.*

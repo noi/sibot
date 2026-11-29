@@ -190,6 +190,37 @@ func TestCreateEnvironmentPassesConfigThrough(t *testing.T) {
 	assertJSON(t, reqs()[0].body, `{"name":"assistant","config":`+cfg+`}`)
 }
 
+func TestUpdateEnvironmentPassesConfigThrough(t *testing.T) {
+	c, reqs := stubAPI(t, map[string]string{"POST /v1/environments/env_01": `{"id":"env_01","name":"assistant"}`})
+	cfg := `{"type":"cloud","networking":{"type":"limited","allowed_hosts":["example.com"]}}`
+	got, err := c.UpdateEnvironment(context.Background(), "env_01", agent.EnvironmentDef{Name: "assistant", Config: json.RawMessage(cfg)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != (agent.Environment{ID: "env_01", Name: "assistant"}) {
+		t.Errorf("got %#v", got)
+	}
+	assertJSON(t, reqs()[0].body, `{"name":"assistant","config":`+cfg+`}`)
+}
+
+func TestFindAgentByName(t *testing.T) {
+	c, _ := stubAPI(t, map[string]string{
+		"GET /v1/agents":         `{"data":[{"id":"agent_01","name":"other","version":1},{"id":"agent_02","name":"dup","version":1}],"next_page":"p2"}`,
+		"GET /v1/agents?page=p2": `{"data":[{"id":"agent_03","name":"assistant","version":4},{"id":"agent_04","name":"dup","version":2}],"next_page":null}`,
+	})
+	ctx := context.Background()
+	got, ok, err := c.FindAgentByName(ctx, "assistant")
+	if err != nil || !ok || got != (agent.AgentRef{ID: "agent_03", Version: 4}) {
+		t.Errorf("got %#v, %v, %v", got, ok, err)
+	}
+	if _, ok, err := c.FindAgentByName(ctx, "missing"); err != nil || ok {
+		t.Errorf("missing: ok = %v, err = %v", ok, err)
+	}
+	if _, _, err := c.FindAgentByName(ctx, "dup"); err == nil {
+		t.Error("two agents named dup: no error")
+	}
+}
+
 func TestCreateAndUpdateAgent(t *testing.T) {
 	c, reqs := stubAPI(t, map[string]string{
 		"POST /v1/agents":          `{"id":"agent_01","version":1}`,

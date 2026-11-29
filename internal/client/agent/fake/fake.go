@@ -5,6 +5,7 @@ package fake
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"strconv"
 	"sync"
 
@@ -35,15 +36,16 @@ type Turn struct {
 type Client struct {
 	Respond Responder
 
-	mu           sync.Mutex
-	seq          int
-	sessions     map[agent.SessionID]agent.Session
-	events       map[agent.SessionID][]agent.Event
-	turns        []Turn
-	interrupts   []agent.SessionID
-	environments map[string]agent.Environment // by name
-	agents       map[string]agent.AgentDef
-	versions     map[string]int
+	mu             sync.Mutex
+	seq            int
+	sessions       map[agent.SessionID]agent.Session
+	events         map[agent.SessionID][]agent.Event
+	turns          []Turn
+	interrupts     []agent.SessionID
+	environments   map[string]agent.Environment // by name
+	agents         map[string]agent.AgentDef
+	versions       map[string]int
+	provisionCalls []string
 }
 
 func New() *Client {
@@ -155,6 +157,7 @@ func (c *Client) ListEvents(_ context.Context, id agent.SessionID, _ string) (ag
 func (c *Client) FindEnvironmentByName(_ context.Context, name string) (agent.Environment, bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.provisionCalls = append(c.provisionCalls, "FindEnvironmentByName")
 	e, ok := c.environments[name]
 	return e, ok, nil
 }
@@ -163,6 +166,7 @@ func (c *Client) FindEnvironmentByName(_ context.Context, name string) (agent.En
 func (c *Client) CreateEnvironment(_ context.Context, def agent.EnvironmentDef) (agent.Environment, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.provisionCalls = append(c.provisionCalls, "CreateEnvironment")
 	if _, ok := c.environments[def.Name]; ok {
 		return agent.Environment{}, fmt.Errorf("environment %q already exists (409)", def.Name)
 	}
@@ -171,9 +175,49 @@ func (c *Client) CreateEnvironment(_ context.Context, def agent.EnvironmentDef) 
 	return e, nil
 }
 
+func (c *Client) UpdateEnvironment(_ context.Context, id string, def agent.EnvironmentDef) (agent.Environment, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.provisionCalls = append(c.provisionCalls, "UpdateEnvironment")
+	for name, e := range c.environments {
+		if e.ID != id {
+			continue
+		}
+		if other, ok := c.environments[def.Name]; ok && other.ID != id {
+			return agent.Environment{}, fmt.Errorf("environment %q already exists (409)", def.Name)
+		}
+		delete(c.environments, name)
+		e.Name = def.Name
+		c.environments[def.Name] = e
+		return e, nil
+	}
+	return agent.Environment{}, fmt.Errorf("environment %s: %w", id, agent.ErrNotFound)
+}
+
+func (c *Client) FindAgentByName(_ context.Context, name string) (agent.AgentRef, bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.provisionCalls = append(c.provisionCalls, "FindAgentByName")
+	var found []agent.AgentRef
+	for id, def := range c.agents {
+		if def.Name == name {
+			found = append(found, agent.AgentRef{ID: id, Version: c.versions[id]})
+		}
+	}
+	switch len(found) {
+	case 0:
+		return agent.AgentRef{}, false, nil
+	case 1:
+		return found[0], true, nil
+	default:
+		return agent.AgentRef{}, false, fmt.Errorf("%d agents named %q", len(found), name)
+	}
+}
+
 func (c *Client) CreateAgent(_ context.Context, def agent.AgentDef) (agent.AgentRef, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.provisionCalls = append(c.provisionCalls, "CreateAgent")
 	id := c.nextID("agent")
 	c.agents[id] = def
 	c.versions[id] = 1
@@ -183,8 +227,14 @@ func (c *Client) CreateAgent(_ context.Context, def agent.AgentDef) (agent.Agent
 func (c *Client) UpdateAgent(_ context.Context, id string, def agent.AgentDef) (agent.AgentRef, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if _, ok := c.agents[id]; !ok {
+	c.provisionCalls = append(c.provisionCalls, "UpdateAgent")
+	cur, ok := c.agents[id]
+	if !ok {
 		return agent.AgentRef{}, fmt.Errorf("agent %s: %w", id, agent.ErrNotFound)
+	}
+	// Like the API, an update that changes nothing makes no new version.
+	if reflect.DeepEqual(cur, def) {
+		return agent.AgentRef{ID: id, Version: c.versions[id]}, nil
 	}
 	c.agents[id] = def
 	c.versions[id]++
@@ -201,6 +251,29 @@ func (c *Client) Interrupts() []agent.SessionID {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return append([]agent.SessionID(nil), c.interrupts...)
+}
+
+// ProvisionCalls lists the Provisioner methods called so far, in order, so
+// tests can check that an unchanged definition costs no API calls.
+func (c *Client) ProvisionCalls() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.provisionCalls...)
+}
+
+// Agent returns the definition the agent's latest version was made from.
+func (c *Client) Agent(id string) (agent.AgentDef, int, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	def, ok := c.agents[id]
+	return def, c.versions[id], ok
+}
+
+// EnvironmentCount lets provision tests catch duplicate environments.
+func (c *Client) EnvironmentCount() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.environments)
 }
 
 // AgentCount lets provision tests catch duplicate agents.

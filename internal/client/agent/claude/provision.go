@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/anthropics/anthropic-sdk-go/v2/packages/param"
@@ -37,6 +38,46 @@ func (c *Client) CreateEnvironment(ctx context.Context, def agent.EnvironmentDef
 		return agent.Environment{}, wrapErr("create environment "+def.Name, err)
 	}
 	return agent.Environment{ID: e.ID, Name: e.Name}, nil
+}
+
+func (c *Client) UpdateEnvironment(ctx context.Context, id string, def agent.EnvironmentDef) (agent.Environment, error) {
+	p := anthropic.BetaEnvironmentUpdateParams{Name: param.NewOpt(def.Name)}
+	if len(def.Config) > 0 {
+		p.Config = param.Override[anthropic.BetaEnvironmentUpdateParamsConfigUnion](def.Config)
+	}
+	e, err := c.sdk.Beta.Environments.Update(ctx, id, p)
+	if err != nil {
+		return agent.Environment{}, wrapErr("update environment "+id, err)
+	}
+	return agent.Environment{ID: e.ID, Name: e.Name}, nil
+}
+
+// FindAgentByName pages through every live agent, since the API has no name
+// filter.
+func (c *Client) FindAgentByName(ctx context.Context, name string) (agent.AgentRef, bool, error) {
+	var found []agent.AgentRef
+	it := c.sdk.Beta.Agents.ListAutoPaging(ctx, anthropic.BetaAgentListParams{})
+	for it.Next() {
+		a := it.Current()
+		if a.Name == name {
+			found = append(found, agent.AgentRef{ID: a.ID, Version: int(a.Version)})
+		}
+	}
+	if err := it.Err(); err != nil {
+		return agent.AgentRef{}, false, wrapErr("list agents", err)
+	}
+	switch len(found) {
+	case 0:
+		return agent.AgentRef{}, false, nil
+	case 1:
+		return found[0], true, nil
+	default:
+		ids := make([]string, len(found))
+		for i, a := range found {
+			ids[i] = a.ID
+		}
+		return agent.AgentRef{}, false, fmt.Errorf("find agent %q: %d agents have this name (%s); archive the extra ones", name, len(found), strings.Join(ids, ", "))
+	}
 }
 
 func (c *Client) CreateAgent(ctx context.Context, def agent.AgentDef) (agent.AgentRef, error) {

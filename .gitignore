@@ -28,3 +28,7 @@ CLAUDE.local.md
 
 # OS
 .DS_Store
+
+# Admin UI (web/)
+web/node_modules/
+web/dist/

@@ -46,7 +46,7 @@ func TestToInbound(t *testing.T) {
 			want: chat.Inbound{
 				EventID: "Ev0MENTION01", TeamID: "T0SANDBOX", ChannelID: "C0GENERAL",
 				TS: "1764396000.000100", UserID: "U0ALICE",
-				Text: "<@U0SIBOT> summarize this channel & list *open* questions",
+				Text: "<@U0SIBOT> summarize this channel & list *open* questions", Mention: true,
 			},
 		},
 		{
@@ -55,7 +55,7 @@ func TestToInbound(t *testing.T) {
 			want: chat.Inbound{
 				EventID: "Ev0MENTION01", TeamID: "T0SANDBOX", ChannelID: "C0GENERAL",
 				TS: "1764396000.000100", UserID: "U0ALICE",
-				Text: "<@U0SIBOT> summarize this channel & list *open* questions",
+				Text: "<@U0SIBOT> summarize this channel & list *open* questions", Mention: true,
 			},
 		},
 		{
@@ -63,7 +63,7 @@ func TestToInbound(t *testing.T) {
 			want: chat.Inbound{
 				EventID: "Ev0MENTION02", TeamID: "T0SANDBOX", ChannelID: "C0GENERAL",
 				ThreadTS: "1764396000.000100", TS: "1764396300.000300", UserID: "U0BOB",
-				Text: "<@U0SIBOT> and what about next week?",
+				Text: "<@U0SIBOT> and what about next week?", Mention: true,
 			},
 		},
 		{fixture: "app_mention_edited", drop: true},

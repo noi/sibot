@@ -17,7 +17,8 @@ var (
 	_ agent.Provisioner = (*Client)(nil)
 )
 
-// Responder scripts one turn. A nil Responder means Echo.
+// Responder scripts one turn. A nil Responder means Echo. It runs inside
+// RunTurn without the client's lock held, so it may block to hold a turn open.
 type Responder func(id agent.SessionID, msg agent.UserMessage) []agent.Event
 
 func Echo(_ agent.SessionID, msg agent.UserMessage) []agent.Event {
@@ -107,16 +108,20 @@ func (c *Client) RunTurn(ctx context.Context, id agent.SessionID, msg agent.User
 		c.mu.Unlock()
 		return nil, fmt.Errorf("session %s: %w", id, agent.ErrNotFound)
 	}
-	if s.Status == agent.StatusArchived {
+	if s.Status == agent.StatusArchived || s.Status == agent.StatusTerminated {
 		c.mu.Unlock()
-		return nil, fmt.Errorf("session %s is archived", id)
+		return nil, fmt.Errorf("session %s is %s", id, s.Status)
 	}
 	c.turns = append(c.turns, Turn{Session: id, Message: msg})
 	respond := c.Respond
 	if respond == nil {
 		respond = Echo
 	}
+	c.mu.Unlock()
+
+	// Unlocked, so a Responder can block to hold a turn open.
 	evs := respond(id, msg)
+	c.mu.Lock()
 	c.events[id] = append(c.events[id], evs...)
 	c.mu.Unlock()
 
@@ -124,6 +129,10 @@ func (c *Client) RunTurn(ctx context.Context, id agent.SessionID, msg agent.User
 	go func() {
 		defer close(ch)
 		for _, ev := range evs {
+			// Checked first: select picks at random when both cases are ready.
+			if ctx.Err() != nil {
+				return
+			}
 			select {
 			case ch <- ev:
 			case <-ctx.Done():
@@ -239,6 +248,17 @@ func (c *Client) UpdateAgent(_ context.Context, id string, def agent.AgentDef) (
 	c.agents[id] = def
 	c.versions[id]++
 	return agent.AgentRef{ID: id, Version: c.versions[id]}, nil
+}
+
+// SetSessionStatus changes a session's status as the server would, e.g. to
+// StatusTerminated.
+func (c *Client) SetSessionStatus(id agent.SessionID, status agent.SessionStatus) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if s, ok := c.sessions[id]; ok {
+		s.Status = status
+		c.sessions[id] = s
+	}
 }
 
 func (c *Client) Turns() []Turn {

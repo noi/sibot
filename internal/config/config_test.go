@@ -4,7 +4,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
+	"time"
 
 	"github.com/noi/sibot/internal/config"
 )
@@ -25,8 +27,11 @@ func TestLoad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := config.Config{DBPath: filepath.Join(dir, "data", "bot.db"), Agent: "helper", Dir: dir}
-	if got != want {
+	want := config.Config{
+		DBPath: filepath.Join(dir, "data", "bot.db"), Agent: "helper", Dir: dir,
+		ThreadIdleArchive: config.DefaultThreadIdleArchive,
+	}
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Load = %+v, want %+v", got, want)
 	}
 }
@@ -38,11 +43,12 @@ func TestLoadDefaults(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := config.Default(filepath.Dir(path)); got != want {
+		if want := config.Default(filepath.Dir(path)); !reflect.DeepEqual(got, want) {
 			t.Errorf("Load(%q) = %+v, want %+v", content, got, want)
 		}
 	}
-	if got := config.Default("x"); got.DBPath != filepath.Join("x", "sibot.db") || got.Agent != "assistant" {
+	if got := config.Default("x"); got.DBPath != filepath.Join("x", "sibot.db") || got.Agent != "assistant" ||
+		got.AllowedChannels != nil || got.ThreadIdleArchive != 72*time.Hour {
 		t.Errorf("Default = %+v", got)
 	}
 }
@@ -62,9 +68,46 @@ func TestLoadErrors(t *testing.T) {
 	if _, err := config.Load(filepath.Join(t.TempDir(), "missing.yaml")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("missing file: err = %v, want ErrNotExist", err)
 	}
-	for _, content := range []string{"db_paht: x\n", "agent: ../x\n", "agent: [x\n"} {
+	for _, content := range []string{
+		"db_paht: x\n",
+		"agent: ../x\n",
+		"agent: [x\n",
+		"allowed_channels: [C1]\n", // entries are mappings
+		"allowed_channels: [{id: C1, mod: thread}]\n",
+		"allowed_channels: [{id: C1, mode: bot}]\n",
+		"allowed_channels: [{mode: thread}]\n",
+		"allowed_channels: [{id: C1}, {id: C1}]\n",
+		"allowed_users: ['']\n",
+		"thread_idle_archive: 72\n",
+		"thread_idle_archive: 30s\n",
+		"thread_idle_archive: -1h\n",
+	} {
 		if _, err := config.Load(write(t, content)); err == nil {
 			t.Errorf("Load(%q): no error", content)
 		}
+	}
+}
+
+func TestLoadBotSettings(t *testing.T) {
+	got, err := config.Load(write(t, `
+allowed_channels:
+  - id: C1
+  - id: C2
+    mode: thread
+allowed_users: [U1, U2]
+thread_idle_archive: 24h
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCh := []config.Channel{{ID: "C1", Mode: config.ModeThread}, {ID: "C2", Mode: config.ModeThread}}
+	if !reflect.DeepEqual(got.AllowedChannels, wantCh) {
+		t.Errorf("AllowedChannels = %+v", got.AllowedChannels)
+	}
+	if !reflect.DeepEqual(got.AllowedUsers, []string{"U1", "U2"}) {
+		t.Errorf("AllowedUsers = %v", got.AllowedUsers)
+	}
+	if got.ThreadIdleArchive != 24*time.Hour {
+		t.Errorf("ThreadIdleArchive = %s", got.ThreadIdleArchive)
 	}
 }

@@ -14,6 +14,7 @@ internal/client/agent/  Managed Agents interface and types (no SDK import)
 internal/client/chat/   chat interface and types
   slack/                implementation; the only place allowed to import slack-go/slack
   fake/
+internal/bot/           thread mode: mention → session → streamed reply; idle archive
 internal/store/         SQLite state: thread ⇄ session, seen event IDs, provision results
 internal/provision/     reads the definition files and creates or updates the agent and environment
 internal/config/        config.yaml
@@ -38,14 +39,42 @@ ANTHROPIC_API_KEY=sk-ant-... go run ./cmd/sibot provision
 
 ### Configuration
 
-`config.yaml` is optional; `-config path` picks another file. Relative paths in it, and the `agents/` and `environments/` directories, are resolved against the file's directory.
+`config.yaml` is optional; `-config path` picks another file. Relative paths in it, and the `agents/` and `environments/` directories, are resolved against the file's directory. Unknown keys are errors.
 
 ```yaml
 db_path: sibot.db   # SQLite database (default sibot.db)
 agent: assistant    # uses agents/<agent>.md and environments/<agent>.yaml (default assistant)
+
+# The only channels the bot answers in. Empty or missing: it answers no one.
+allowed_channels:
+  - id: C0123456789
+    mode: thread    # one session per thread; the only mode so far (default)
+# Empty or missing: everyone who can post in an allowed channel.
+allowed_users: [U0123456789]
+# A thread this long without messages has its session archived (default 72h).
+thread_idle_archive: 72h
 ```
 
-Secrets come only from the environment: `ANTHROPIC_API_KEY`, and later `SLACK_BOT_TOKEN` and `SLACK_APP_TOKEN`.
+Secrets come only from the environment: `ANTHROPIC_API_KEY`, `SLACK_BOT_TOKEN` and `SLACK_APP_TOKEN`.
+
+## Running the bot
+
+```sh
+export ANTHROPIC_API_KEY=sk-ant-... SLACK_BOT_TOKEN=xoxb-... SLACK_APP_TOKEN=xapp-...
+go run ./cmd/sibot run
+```
+
+It stops on SIGINT or SIGTERM, after telling the threads with an unfinished turn that the answer was cut off.
+
+How thread mode behaves:
+
+- A mention in an allowed channel, from an allowed user, starts a session for the thread (the mention's own thread if it is a root message). Messages from other channels and users are ignored without a reply.
+- The reply is posted at once with a "Thinking…" footer and edited as the agent writes. Edits go out at most once every 1.2 s across the whole bot, which keeps `chat.update` under its Tier 3 limit; the newest text is sent, so nothing is lost by skipping edits.
+- Only a turn that ends with `end_turn` is posted as an answer, with the token usage in the footer. Any other end (`requires_action`, `budget_reached`, `refusal`, `retries_exhausted`, a lost stream) replaces the text with a warning.
+- Messages that arrive while a turn is running wait and go to the agent together as the next turn.
+- Each message reaches the agent wrapped in `<slack_message user_id="…" user_name="…" ts="…">`. Text that looks like a `slack_message` tag inside a message is escaped, so a message can't close its own tag.
+- After `thread_idle_archive` without messages the session is archived. Replies in that thread are then ignored until someone mentions the bot, which starts a new session that doesn't remember the old one. The same happens when the API ends a session (`terminated`); if that's noticed when sending, the bot moves to a new session right away.
+- Slack event IDs are remembered for 48 hours so a redelivered event isn't answered twice.
 
 ## Slack app setup
 

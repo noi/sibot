@@ -1,0 +1,31 @@
+{
+  "envelope_id": "env-message-06",
+  "type": "events_api",
+  "accepts_response_payload": false,
+  "retry_attempt": 0,
+  "retry_reason": "",
+  "payload": {
+    "token": "XXYYZZ",
+    "team_id": "T0SANDBOX",
+    "api_app_id": "A0SIBOT",
+    "type": "event_callback",
+    "event_id": "Ev0MESSAGE06",
+    "event_time": 1764396000,
+    "event_context": "4-eyJldCI6ImFwcF9tZW50aW9uIn0",
+    "is_ext_shared_channel": false,
+    "authorizations": [{"enterprise_id": null, "team_id": "T0SANDBOX", "user_id": "U0SIBOT", "is_bot": true, "is_enterprise_install": false}],
+    "event": {
+      "type": "message",
+      "user": "U0SIBOT",
+      "bot_id": "B0SIBOT",
+      "app_id": "A0SIBOT",
+      "text": "Here is the summary.",
+      "ts": "1764396010.000200",
+      "thread_ts": "1764396000.000100",
+      "parent_user_id": "U0ALICE",
+      "channel": "C0GENERAL",
+      "channel_type": "channel",
+      "event_ts": "1764396010.000200"
+    }
+  }
+}

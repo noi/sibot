@@ -32,7 +32,7 @@ type Client interface {
 
 type Content struct {
 	Markdown string // standard Markdown; the implementation converts it to mrkdwn
-	Footer   string // e.g. "thinking…" or a link to the Console trace
+	Footer   string // Markdown too, shown apart from the body: e.g. "thinking…" or a link to the Console trace
 }
 
 type User struct {

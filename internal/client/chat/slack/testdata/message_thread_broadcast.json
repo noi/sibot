@@ -1,0 +1,30 @@
+{
+  "envelope_id": "env-message-03",
+  "type": "events_api",
+  "accepts_response_payload": false,
+  "retry_attempt": 0,
+  "retry_reason": "",
+  "payload": {
+    "token": "XXYYZZ",
+    "team_id": "T0SANDBOX",
+    "api_app_id": "A0SIBOT",
+    "type": "event_callback",
+    "event_id": "Ev0MESSAGE03",
+    "event_time": 1764396000,
+    "event_context": "4-eyJldCI6ImFwcF9tZW50aW9uIn0",
+    "is_ext_shared_channel": false,
+    "authorizations": [{"enterprise_id": null, "team_id": "T0SANDBOX", "user_id": "U0SIBOT", "is_bot": true, "is_enterprise_install": false}],
+    "event": {
+      "type": "message",
+      "subtype": "thread_broadcast",
+      "user": "U0BOB",
+      "text": "posting this to the channel too",
+      "ts": "1764396700.000700",
+      "thread_ts": "1764396000.000100",
+      "root": {"type": "message", "user": "U0ALICE", "text": "<@U0SIBOT> summarize this channel", "ts": "1764396000.000100", "thread_ts": "1764396000.000100"},
+      "channel": "C0GENERAL",
+      "channel_type": "channel",
+      "event_ts": "1764396700.000700"
+    }
+  }
+}

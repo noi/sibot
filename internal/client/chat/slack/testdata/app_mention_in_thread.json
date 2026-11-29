@@ -1,0 +1,27 @@
+{
+  "envelope_id": "env-mention-02",
+  "type": "events_api",
+  "accepts_response_payload": false,
+  "retry_attempt": 0,
+  "retry_reason": "",
+  "payload": {
+    "token": "XXYYZZ",
+    "team_id": "T0SANDBOX",
+    "api_app_id": "A0SIBOT",
+    "type": "event_callback",
+    "event_id": "Ev0MENTION02",
+    "event_time": 1764396000,
+    "event_context": "4-eyJldCI6ImFwcF9tZW50aW9uIn0",
+    "is_ext_shared_channel": false,
+    "authorizations": [{"enterprise_id": null, "team_id": "T0SANDBOX", "user_id": "U0SIBOT", "is_bot": true, "is_enterprise_install": false}],
+    "event": {
+      "type": "app_mention",
+      "user": "U0BOB",
+      "text": "<@U0SIBOT> and what about next week?",
+      "ts": "1764396300.000300",
+      "thread_ts": "1764396000.000100",
+      "channel": "C0GENERAL",
+      "event_ts": "1764396300.000300"
+    }
+  }
+}

@@ -659,10 +659,12 @@ func TestNewValidates(t *testing.T) {
 		}
 	}
 	for name, mod := range map[string]func(*Config){
-		"no store":       func(c *Config) { c.Store = nil },
-		"no idle":        func(c *Config) { c.IdleArchive = 0 },
-		"unknown mode":   func(c *Config) { c.Channels[channel] = Channel{Mode: "bot", Session: spec} },
-		"no environment": func(c *Config) { c.Channels[channel] = Channel{Mode: ModeThread, Session: SessionSpec{Agent: spec.Agent}} },
+		"no store":     func(c *Config) { c.Store = nil },
+		"no idle":      func(c *Config) { c.IdleArchive = 0 },
+		"unknown mode": func(c *Config) { c.Channels[channel] = Channel{Mode: "bot", Session: spec} },
+		"no environment": func(c *Config) {
+			c.Channels[channel] = Channel{Mode: ModeThread, Session: SessionSpec{Agent: spec.Agent}}
+		},
 	} {
 		cfg := base()
 		mod(&cfg)

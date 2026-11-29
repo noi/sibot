@@ -13,7 +13,8 @@ vendor/
 bin/
 dist/
 
-# sibot state (SQLite and its WAL files)
+# sibot local config and state (SQLite and its WAL files)
+/config.yaml
 sibot.db
 sibot.db-*
 

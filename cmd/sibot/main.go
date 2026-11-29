@@ -168,6 +168,7 @@ func serve(ctx context.Context, cfg config.Config, p store.Provision, ag agent.C
 		Store:        st,
 		Channels:     channels,
 		AllowedUsers: cfg.AllowedUsers,
+		DM:           bot.DM{Users: cfg.DM.Users(), Session: spec},
 		IdleArchive:  cfg.ThreadIdleArchive,
 		Logger:       log,
 	})
@@ -177,7 +178,11 @@ func serve(ctx context.Context, cfg config.Config, p store.Provision, ag agent.C
 	if len(channels) == 0 {
 		log.WarnContext(ctx, "sibot: allowed_channels is empty, so the bot will answer no one")
 	}
+	if cfg.DM.Enabled && len(cfg.DM.AllowedUsers) == 0 {
+		log.WarnContext(ctx, "sibot: dm is enabled but dm.allowed_users is empty, so the bot will answer no DMs")
+	}
 	log.InfoContext(ctx, "sibot: running", "agent", p.Agent.ID, "agent_version", p.Agent.Version,
-		"environment", p.EnvironmentID, "channels", len(channels), "users", len(cfg.AllowedUsers))
+		"environment", p.EnvironmentID, "channels", len(channels), "users", len(cfg.AllowedUsers),
+		"dm_users", len(cfg.DM.Users()))
 	return b.Run(ctx)
 }

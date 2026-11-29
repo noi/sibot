@@ -308,8 +308,9 @@ const authTestJSON = `{"ok":true,"url":"https://sandbox.slack.com/","team":"Sand
 // TestRun drives Run over a stub Socket Mode connection: every envelope is
 // acked, including the dropped ones, and the handler runs without holding
 // up the acks. In the thread the bot was just mentioned in, a reply without
-// a mention is dropped and one with a mention is delivered. A link to the
-// workspace auth.test names is read as the bot's own.
+// a mention is dropped and one with a mention is delivered. In a DM every
+// message is delivered except the bot's own. A link to the workspace
+// auth.test names is read as the bot's own.
 func TestRun(t *testing.T) {
 	s := newStubSlack(t, map[string]string{"auth.test": authTestJSON})
 	s.envelopes = []string{
@@ -318,6 +319,8 @@ func TestRun(t *testing.T) {
 		"message_thread_reply_with_mention",
 		"app_mention_in_thread",
 		"app_mention_with_link",
+		"message_im_root",
+		"message_im_from_self",
 	}
 	c := s.client(t, Config{})
 
@@ -325,7 +328,7 @@ func TestRun(t *testing.T) {
 	defer cancel()
 
 	release := make(chan struct{})
-	got := make(chan chat.Inbound, 4)
+	got := make(chan chat.Inbound, 5)
 	runErr := make(chan error, 1)
 	go func() {
 		runErr <- c.Run(ctx, func(_ context.Context, m chat.Inbound) {
@@ -346,14 +349,14 @@ func TestRun(t *testing.T) {
 			t.Fatalf("acked only %v", acked)
 		}
 	}
-	for _, id := range []string{"env-mention-01", "env-message-01", "env-message-02", "env-mention-02", "env-mention-03"} {
+	for _, id := range []string{"env-mention-01", "env-message-01", "env-message-02", "env-mention-02", "env-mention-03", "env-im-01", "env-im-05"} {
 		if !acked[id] {
 			t.Errorf("envelope %s not acked", id)
 		}
 	}
 
 	var inbound []chat.Inbound
-	for range 3 {
+	for range 4 {
 		select {
 		case m := <-got:
 			inbound = append(inbound, m)
@@ -368,8 +371,8 @@ func TestRun(t *testing.T) {
 			t.Errorf("links = %+v, want one to the bot's workspace", m.Links)
 		}
 	}
-	if !ids["Ev0MENTION01"] || !ids["Ev0MENTION02"] || !ids["Ev0MENTION03"] {
-		t.Errorf("handler got %+v, want the three mentions", inbound)
+	if !ids["Ev0MENTION01"] || !ids["Ev0MENTION02"] || !ids["Ev0MENTION03"] || !ids["Ev0IM01"] {
+		t.Errorf("handler got %+v, want the three mentions and the DM", inbound)
 	}
 	select {
 	case m := <-got:

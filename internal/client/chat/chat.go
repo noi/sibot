@@ -18,6 +18,10 @@ type MessageRef struct{ ChannelID, TS string }
 // Inbound has an empty ThreadTS when the message is a thread's root.
 type Inbound struct {
 	EventID, TeamID, ChannelID, ThreadTS, TS, UserID, Text string
+	// IsDM is true for a message in a 1:1 direct message with the bot,
+	// which arrives whether or not it mentions the bot. Otherwise the
+	// message is a mention in a channel.
+	IsDM bool
 	// Links are the message links in Text, in order, as written: the same
 	// link can appear more than once.
 	Links []Link
@@ -71,8 +75,10 @@ func (m Inbound) RootTS() string {
 type Handler func(ctx context.Context, m Inbound)
 
 type Client interface {
-	// Run calls h for each message that mentions the bot, thread replies
-	// included, and blocks until ctx is done. Whether it uses Socket Mode or
+	// Run calls h for each message that mentions the bot in a channel, and
+	// each message someone sends the bot in a 1:1 direct message, thread
+	// replies included, and blocks until ctx is done. Group DMs are not
+	// delivered. Whether it uses Socket Mode or
 	// the Events API is up to the implementation.
 	Run(ctx context.Context, h Handler) error
 	// ListReplies returns the messages in the thread rooted at rootTS posted

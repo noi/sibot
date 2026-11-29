@@ -28,6 +28,7 @@ const (
 	msgSendFailed    = "⚠️ Couldn't send your message to the agent. Try again in a while."
 	msgEmpty         = "⚠️ The agent finished without writing a reply."
 	msgEnded         = "⚠️ This session has ended. Mention me to start a new one."
+	msgEndedDM       = "⚠️ This session has ended. Write again to start a new one."
 )
 
 func warning(r agent.StopReason) string {
@@ -47,7 +48,8 @@ func warning(r agent.StopReason) string {
 
 func (b *Bot) runTurn(ctx context.Context, key store.ThreadKey, msgs []chat.Inbound) {
 	log := b.log.With("thread", key.String())
-	ch, ok := b.channels[key.ChannelID]
+	dm := msgs[0].IsDM
+	ch, ok := b.channel(key.ChannelID, dm)
 	if !ok {
 		return
 	}
@@ -96,7 +98,7 @@ func (b *Bot) runTurn(ctx context.Context, key store.ThreadKey, msgs []chat.Inbo
 	}
 	sid := th.SessionID
 	if !active {
-		if sid, err = b.startSession(ctx, key, ch); err != nil {
+		if sid, err = b.startSession(ctx, key, ch, dm); err != nil {
 			log.ErrorContext(ctx, "bot: start session", "err", err)
 			finish(chat.Content{Markdown: msgStartFailed})
 			return
@@ -114,7 +116,7 @@ func (b *Bot) runTurn(ctx context.Context, key store.ThreadKey, msgs []chat.Inbo
 			log.ErrorContext(ctx, "bot: mark thread archived", "err", merr)
 		}
 		notes = append(notes, noticeNewSession)
-		if sid, err = b.startSession(ctx, key, ch); err != nil {
+		if sid, err = b.startSession(ctx, key, ch, dm); err != nil {
 			log.ErrorContext(ctx, "bot: start session", "err", err)
 			finish(chat.Content{Markdown: msgStartFailed, Footer: footer(notes, nil)})
 			return
@@ -148,6 +150,9 @@ func (b *Bot) runTurn(ctx context.Context, key store.ThreadKey, msgs []chat.Inbo
 				log.ErrorContext(ctx, "bot: mark thread archived", "err", err)
 			}
 			body = msgEnded
+			if dm {
+				body = msgEndedDM
+			}
 		}
 		finish(chat.Content{Markdown: body, Footer: footer(notes, &res.ended.Usage)})
 	case res.failed != nil:
@@ -179,17 +184,23 @@ func (b *Bot) interrupt(ctx context.Context, log *slog.Logger, id agent.SessionI
 	}
 }
 
-func (b *Bot) startSession(ctx context.Context, key store.ThreadKey, ch Channel) (agent.SessionID, error) {
+func (b *Bot) startSession(ctx context.Context, key store.ThreadKey, ch Channel, dm bool) (agent.SessionID, error) {
+	meta := map[string]string{
+		"slack_team":      key.TeamID,
+		"slack_channel":   key.ChannelID,
+		"slack_thread_ts": key.RootTS,
+	}
+	title := "Slack thread " + key.ChannelID + " " + key.RootTS
+	if dm {
+		meta["slack_dm"] = "true"
+		title = "Slack DM thread " + key.ChannelID + " " + key.RootTS
+	}
 	s, err := b.agent.CreateSession(ctx, agent.CreateSessionInput{
 		Agent:         ch.Session.Agent,
 		EnvironmentID: ch.Session.EnvironmentID,
 		MemoryStoreID: ch.Session.MemoryStoreID,
-		Metadata: map[string]string{
-			"slack_team":      key.TeamID,
-			"slack_channel":   key.ChannelID,
-			"slack_thread_ts": key.RootTS,
-		},
-		Title: "Slack thread " + key.ChannelID + " " + key.RootTS,
+		Metadata:      meta,
+		Title:         title,
 	})
 	if err != nil {
 		return "", err

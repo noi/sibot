@@ -54,14 +54,20 @@ func (b *Bot) readThread(ctx context.Context, key store.ThreadKey, oldest string
 }
 
 func trimContext(msgs []chat.Message) threadContext {
+	kept, omitted := trimNewest(msgs, maxContextMessages, maxContextChars)
+	return threadContext{msgs: kept, omitted: omitted}
+}
+
+// trimNewest keeps the newest of msgs that fit in both bounds.
+func trimNewest(msgs []chat.Message, maxMsgs, maxChars int) (kept []chat.Message, omitted int) {
 	start, chars := len(msgs), 0
-	for start > 0 && len(msgs)-start < maxContextMessages {
+	for start > 0 && len(msgs)-start < maxMsgs {
 		n := utf8.RuneCountInString(msgs[start-1].Text)
-		if chars+n > maxContextChars {
+		if chars+n > maxChars {
 			break
 		}
 		chars += n
 		start--
 	}
-	return threadContext{msgs: msgs[start:], omitted: start}
+	return msgs[start:], start
 }

@@ -2,6 +2,7 @@ package fake_test
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -82,5 +83,46 @@ func TestListReplies(t *testing.T) {
 	}
 	if q := c.ReplyQueries(); len(q) != 1 || q[0] != (fake.ReplyQuery{ChannelID: "C1", RootTS: "1.000100", Oldest: "1.000100", Latest: "1.000400"}) {
 		t.Errorf("queries = %+v", q)
+	}
+}
+
+func TestConversations(t *testing.T) {
+	ctx := context.Background()
+	c := fake.New()
+	c.SetConversation(chat.Conversation{ID: "C2", TeamID: "T1", IsMember: true}, "U1")
+	c.AddReply("C2", "1.000100", chat.Message{TS: "1.000100", UserID: "U1", Text: "root"})
+	c.AddReply("C2", "1.000100", chat.Message{TS: "1.000200", UserID: "U2", Text: "reply"})
+	c.AddReply("C2", "2.000100", chat.Message{TS: "2.000100", UserID: "U1", Text: "alone"})
+
+	if conv, err := c.GetConversation(ctx, "C2"); err != nil || !conv.IsMember {
+		t.Errorf("GetConversation = %+v, %v", conv, err)
+	}
+	if _, err := c.GetConversation(ctx, "C3"); err == nil {
+		t.Error("GetConversation of an unknown channel succeeded")
+	}
+	if ok, err := c.HasMember(ctx, "C2", "U1"); err != nil || !ok {
+		t.Errorf("HasMember U1 = %v, %v", ok, err)
+	}
+	if ok, err := c.HasMember(ctx, "C2", "U2"); err != nil || ok {
+		t.Errorf("HasMember U2 = %v, %v", ok, err)
+	}
+	if _, err := c.HasMember(ctx, "C3", "U1"); err == nil {
+		t.Error("HasMember in an unknown channel succeeded")
+	}
+	if q := c.MemberQueries(); len(q) != 3 || q[0] != "C2" {
+		t.Errorf("member queries = %v", q)
+	}
+
+	if m, err := c.GetMessage(ctx, "C2", "1.000100"); err != nil || m.Text != "root" || m.ReplyCount != 1 {
+		t.Errorf("GetMessage root = %+v, %v", m, err)
+	}
+	if m, err := c.GetMessage(ctx, "C2", "2.000100"); err != nil || m.ReplyCount != 0 {
+		t.Errorf("GetMessage alone = %+v, %v", m, err)
+	}
+	if _, err := c.GetMessage(ctx, "C2", "1.000200"); !errors.Is(err, chat.ErrNotFound) {
+		t.Errorf("GetMessage of a reply: %v, want ErrNotFound", err)
+	}
+	if q := c.MessageQueries(); len(q) != 3 {
+		t.Errorf("message queries = %v", q)
 	}
 }

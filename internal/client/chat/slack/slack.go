@@ -34,8 +34,9 @@ type Client struct {
 	api *slack.Client
 	log *slog.Logger
 
-	// Set by Run from auth.test before any event is handled.
-	botUserID, botID string
+	// Set by Run from auth.test before any event is handled. host is the
+	// workspace's, e.g. "sandbox.slack.com".
+	botUserID, botID, host string
 }
 
 // New checks the token prefixes up front: the two tokens come from different

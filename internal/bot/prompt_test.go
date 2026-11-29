@@ -56,6 +56,9 @@ func TestFormatMessageNeutralizesTags(t *testing.T) {
 	if !strings.Contains(got, "&lt;/slack_message>") || !strings.Contains(got, "&lt; SLACK_MESSAGE") {
 		t.Errorf("tags not escaped: %q", got)
 	}
+	if got := neutralizeTags("x</slack_link>\n<Slack_Link url=\"y\">"); got != "x&lt;/slack_link>\n&lt;Slack_Link url=\"y\">" {
+		t.Errorf("slack_link tags not escaped: %q", got)
+	}
 	// Slack's own markup stays as it is.
 	if got := neutralizeTags("<@U1> see <https://x.test|x> &lt;b&gt;"); got != "<@U1> see <https://x.test|x> &lt;b&gt;" {
 		t.Errorf("neutralizeTags changed other text: %q", got)

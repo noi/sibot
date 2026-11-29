@@ -1,12 +1,10 @@
 package store
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
-	"log/slog"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -14,7 +12,6 @@ import (
 	"time"
 
 	"github.com/noi/sibot/internal/client/agent"
-	"github.com/noi/sibot/internal/client/chat/slack"
 )
 
 type clock struct {
@@ -70,6 +67,9 @@ func TestThreadLifecycle(t *testing.T) {
 	if err := s.MarkThreadArchived(ctx, k); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("MarkThreadArchived before create: err = %v, want ErrNotFound", err)
 	}
+	if err := s.MarkThreadSeen(ctx, k, "100.000002"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("MarkThreadSeen before create: err = %v, want ErrNotFound", err)
+	}
 
 	created, err := s.CreateThread(ctx, k, "sess_1")
 	if err != nil {
@@ -93,6 +93,12 @@ func TestThreadLifecycle(t *testing.T) {
 	}
 	if got, _ := s.GetThread(ctx, k); !got.LastActiveAt.Equal(t0.Add(time.Hour)) || !got.CreatedAt.Equal(t0) {
 		t.Errorf("after touch: created %v, last active %v; want %v, %v", got.CreatedAt, got.LastActiveAt, t0, t0.Add(time.Hour))
+	}
+	if err := s.MarkThreadSeen(ctx, k, "100.000002"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.GetThread(ctx, k); got.SeenTS != "100.000002" {
+		t.Errorf("SeenTS = %q, want 100.000002", got.SeenTS)
 	}
 
 	if _, err := s.CreateThread(ctx, k, "sess_2"); !errors.Is(err, ErrThreadActive) {
@@ -225,54 +231,6 @@ func TestListIdleThreads(t *testing.T) {
 	none, err := s.ListIdleThreads(ctx, 1000*time.Hour)
 	if err != nil || none != nil {
 		t.Errorf("ListIdleThreads(1000h) = %v, %v; want nil, nil", none, err)
-	}
-}
-
-func TestHasActiveThread(t *testing.T) {
-	ctx := context.Background()
-	var logs bytes.Buffer
-	c := &clock{t: t0}
-	s, err := Open(ctx, Config{
-		Path:   filepath.Join(t.TempDir(), "sibot.db"),
-		Now:    c.now,
-		Logger: slog.New(slog.NewTextHandler(&logs, nil)),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = s.Close() }()
-
-	if _, err := s.CreateThread(ctx, key("active"), "sess_1"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.CreateThread(ctx, key("archived"), "sess_2"); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.MarkThreadArchived(ctx, key("archived")); err != nil {
-		t.Fatal(err)
-	}
-
-	known := slack.Config{KnownThread: s.HasActiveThread}.KnownThread
-	for _, tc := range []struct {
-		channel, ts string
-		want        bool
-	}{
-		{"C1", "active", true},
-		{"C1", "archived", false},
-		{"C1", "unknown", false},
-		{"C2", "active", false},
-	} {
-		if got := known(ctx, tc.channel, tc.ts); got != tc.want {
-			t.Errorf("HasActiveThread(%s, %s) = %v, want %v", tc.channel, tc.ts, got, tc.want)
-		}
-	}
-
-	_ = s.Close()
-	if known(ctx, "C1", "active") {
-		t.Error("HasActiveThread on a closed store = true, want false")
-	}
-	if !strings.Contains(logs.String(), "level=ERROR") {
-		t.Errorf("error not logged; logs:\n%s", logs.String())
 	}
 }
 
@@ -565,6 +523,30 @@ func TestMigrateUpgradesInPlace(t *testing.T) {
 	}
 }
 
+// A thread from schema 1 keeps its row and starts with no seen message.
+func TestMigrateThreadsFromV1(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "sibot.db")
+	db := openRaw(t, path)
+	if err := migrate(ctx, db, migrations[:1]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO threads (team_id, channel_id, root_ts, session_id, created_at, last_active_at)
+VALUES ('T1', 'C1', '100.000001', 'sess_1', 0, 0)`); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	s, _ := openAt(t, path)
+	got, err := s.GetThread(ctx, key("100.000001"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.SessionID != "sess_1" || got.SeenTS != "" {
+		t.Errorf("thread = %+v", got)
+	}
+}
+
 func TestMigrateFailureRollsBack(t *testing.T) {
 	ctx := context.Background()
 	db := openRaw(t, filepath.Join(t.TempDir(), "m.db"))
@@ -603,5 +585,5 @@ func TestOpenRefusesNewerSchema(t *testing.T) {
 
 func threadEqual(a, b Thread) bool {
 	return a.Key == b.Key && a.SessionID == b.SessionID &&
-		a.CreatedAt.Equal(b.CreatedAt) && a.LastActiveAt.Equal(b.LastActiveAt) && a.ArchivedAt.Equal(b.ArchivedAt)
+		a.CreatedAt.Equal(b.CreatedAt) && a.LastActiveAt.Equal(b.LastActiveAt) && a.ArchivedAt.Equal(b.ArchivedAt) && a.SeenTS == b.SeenTS
 }

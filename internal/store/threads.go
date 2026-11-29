@@ -32,6 +32,9 @@ type Thread struct {
 	LastActiveAt time.Time
 	// ArchivedAt is zero while the session is active.
 	ArchivedAt time.Time
+	// SeenTS is the newest message in the thread that the session has been
+	// sent, empty before the first turn.
+	SeenTS string
 }
 
 func (t Thread) Archived() bool {
@@ -51,7 +54,8 @@ ON CONFLICT (team_id, channel_id, root_ts) DO UPDATE SET
 	session_id = excluded.session_id,
 	created_at = excluded.created_at,
 	last_active_at = excluded.last_active_at,
-	archived_at = NULL
+	archived_at = NULL,
+	seen_ts = ''
 WHERE archived_at IS NOT NULL`,
 		key.TeamID, key.ChannelID, key.RootTS, string(id), now, now)
 	if err != nil {
@@ -70,7 +74,7 @@ WHERE archived_at IS NOT NULL`,
 // GetThread returns archived threads too; check Thread.Archived.
 func (s *Store) GetThread(ctx context.Context, key ThreadKey) (Thread, error) {
 	row := s.db.QueryRowContext(ctx, `
-SELECT team_id, channel_id, root_ts, session_id, created_at, last_active_at, archived_at
+SELECT team_id, channel_id, root_ts, session_id, created_at, last_active_at, archived_at, seen_ts
 FROM threads WHERE team_id = ? AND channel_id = ? AND root_ts = ?`,
 		key.TeamID, key.ChannelID, key.RootTS)
 	t, err := scanThread(row)
@@ -87,6 +91,23 @@ FROM threads WHERE team_id = ? AND channel_id = ? AND root_ts = ?`,
 func (s *Store) TouchThread(ctx context.Context, key ThreadKey) error {
 	return s.updateThread(ctx, "touch", key, `UPDATE threads SET last_active_at = ?
 WHERE team_id = ? AND channel_id = ? AND root_ts = ?`)
+}
+
+// MarkThreadSeen records ts as the newest message the session has been sent.
+func (s *Store) MarkThreadSeen(ctx context.Context, key ThreadKey, ts string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE threads SET seen_ts = ?
+WHERE team_id = ? AND channel_id = ? AND root_ts = ?`, ts, key.TeamID, key.ChannelID, key.RootTS)
+	if err != nil {
+		return fmt.Errorf("store: mark thread %s seen: %w", key, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("store: mark thread %s seen: %w", key, err)
+	}
+	if n == 0 {
+		return fmt.Errorf("store: mark thread %s seen: %w", key, ErrNotFound)
+	}
+	return nil
 }
 
 // MarkThreadArchived records that the bot archived the thread's session. It
@@ -116,7 +137,7 @@ func (s *Store) updateThread(ctx context.Context, op string, key ThreadKey, quer
 func (s *Store) ListIdleThreads(ctx context.Context, idle time.Duration) ([]Thread, error) {
 	cutoff := s.now().Add(-idle).UnixMilli()
 	rows, err := s.db.QueryContext(ctx, `
-SELECT team_id, channel_id, root_ts, session_id, created_at, last_active_at, archived_at
+SELECT team_id, channel_id, root_ts, session_id, created_at, last_active_at, archived_at, seen_ts
 FROM threads WHERE archived_at IS NULL AND last_active_at <= ?
 ORDER BY last_active_at`, cutoff)
 	if err != nil {
@@ -137,29 +158,6 @@ ORDER BY last_active_at`, cutoff)
 	return out, nil
 }
 
-// HasActiveThread has the shape of slack.Config.KnownThread, which lets
-// replies in threads from before a restart reach the bot without a mention.
-// Replies in an archived thread don't: the bot answers there only when
-// mentioned again. The lookup ignores the team, which KnownThread doesn't
-// pass: a channel ID names one channel across workspaces, shared channels
-// included. An error counts as unknown and is logged, since KnownThread can't
-// return it.
-func (s *Store) HasActiveThread(ctx context.Context, channelID, threadTS string) bool {
-	var one int
-	err := s.db.QueryRowContext(ctx, `
-SELECT 1 FROM threads WHERE channel_id = ? AND root_ts = ? AND archived_at IS NULL LIMIT 1`,
-		channelID, threadTS).Scan(&one)
-	switch {
-	case err == nil:
-		return true
-	case errors.Is(err, sql.ErrNoRows):
-		return false
-	default:
-		s.log.ErrorContext(ctx, "store: look up thread", "channel", channelID, "thread_ts", threadTS, "err", err)
-		return false
-	}
-}
-
 type scanner interface{ Scan(dest ...any) error }
 
 func scanThread(r scanner) (Thread, error) {
@@ -169,7 +167,7 @@ func scanThread(r scanner) (Thread, error) {
 		created, active int64
 		archived        sql.NullInt64
 	)
-	if err := r.Scan(&t.Key.TeamID, &t.Key.ChannelID, &t.Key.RootTS, &session, &created, &active, &archived); err != nil {
+	if err := r.Scan(&t.Key.TeamID, &t.Key.ChannelID, &t.Key.RootTS, &session, &created, &active, &archived, &t.SeenTS); err != nil {
 		return Thread{}, err
 	}
 	t.SessionID = agent.SessionID(session)

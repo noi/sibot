@@ -3,6 +3,7 @@ package bot
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -74,6 +75,7 @@ type harness struct {
 	cancel context.CancelFunc
 	done   chan error
 	seq    int
+	ts     int
 }
 
 type clock struct {
@@ -163,7 +165,7 @@ func (h *harness) deliver(m chat.Inbound) chat.Inbound {
 		m.UserID = "U1"
 	}
 	if m.TS == "" {
-		m.TS = "1700000000.0002" + string(rune('0'+h.seq%10))
+		m.TS = h.nextTS()
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -173,14 +175,30 @@ func (h *harness) deliver(m chat.Inbound) chat.Inbound {
 	return m
 }
 
-func (h *harness) mention(text string) chat.Inbound {
-	h.t.Helper()
-	return h.deliver(chat.Inbound{TS: rootTS, Text: "<@UBOT> " + text, Mention: true})
+// nextTS leaves room after each message for the replies the fake posts,
+// which take the next microseconds.
+func (h *harness) nextTS() string {
+	h.ts += 10
+	return fmt.Sprintf("1700000000.%06d", 200+h.ts)
 }
 
+func (h *harness) mention(text string) chat.Inbound {
+	h.t.Helper()
+	return h.deliver(chat.Inbound{TS: rootTS, Text: "<@UBOT> " + text})
+}
+
+// reply is a reply in the thread that mentions the bot.
 func (h *harness) reply(text string) chat.Inbound {
 	h.t.Helper()
-	return h.deliver(chat.Inbound{ThreadTS: rootTS, Text: text})
+	return h.deliver(chat.Inbound{ThreadTS: rootTS, Text: "<@UBOT> " + text})
+}
+
+// chatter is a reply in the thread without a mention, which never reaches
+// the handler.
+func (h *harness) chatter(user, text string) chat.Message {
+	m := chat.Message{TS: h.nextTS(), UserID: user, Text: text}
+	h.chat.AddReply(channel, rootTS, m)
+	return m
 }
 
 func eventually(t *testing.T, what string, cond func() bool) {
@@ -275,7 +293,7 @@ func TestMentionStreamsReply(t *testing.T) {
 	}
 }
 
-func TestReplyContinuesSession(t *testing.T) {
+func TestReplyWithMentionContinuesSession(t *testing.T) {
 	h := newHarness(t)
 	h.start()
 	h.mention("first")
@@ -292,12 +310,123 @@ func TestReplyContinuesSession(t *testing.T) {
 	}
 }
 
+// Replies without a mention start nothing; the next mention brings them to
+// the agent as context, once, apart from the message it answers.
+func TestChatterGoesWithNextMention(t *testing.T) {
+	h := newHarness(t)
+	h.chat.SetUser(chat.User{ID: "U2", Name: "bob", DisplayName: "Bob"})
+	h.start()
+	h.mention("first")
+	h.idle()
+
+	h.chatter("U2", "I think it's the cache")
+	h.chatter("U1", "or the DNS")
+	if n := len(h.ag.Turns()); n != 1 {
+		t.Fatalf("%d turns after replies without a mention, want 1", n)
+	}
+	if n := len(h.messages()); n != 1 {
+		t.Fatalf("%d posts after replies without a mention, want 1", n)
+	}
+
+	h.reply("which one?")
+	h.idle()
+	turns := h.ag.Turns()
+	if len(turns) != 2 || turns[0].Session != turns[1].Session {
+		t.Fatalf("turns = %+v, want two in one session", turns)
+	}
+	got := turns[1].Message.Text
+	parts := strings.Split(got, "\n\n")
+	if len(parts) != 3 {
+		t.Fatalf("message sent = %q, want two context messages and the mention", got)
+	}
+	if !strings.HasPrefix(parts[0], `<slack_message user_id="U2" user_name="Bob" ts="`) ||
+		!strings.Contains(parts[0], `context="true">`) || !strings.Contains(parts[0], "the cache") {
+		t.Errorf("first context message = %q", parts[0])
+	}
+	if !strings.Contains(parts[1], `context="true">`) || !strings.Contains(parts[1], "the DNS") {
+		t.Errorf("second context message = %q", parts[1])
+	}
+	if strings.Contains(parts[2], "context=") || !strings.Contains(parts[2], "which one?") {
+		t.Errorf("mention = %q", parts[2])
+	}
+	if strings.Contains(got, "from_you") || strings.Contains(got, "first") {
+		t.Errorf("what the session already saw was sent again: %q", got)
+	}
+
+	h.reply("thanks")
+	h.idle()
+	if got := h.ag.Turns()[2].Message.Text; strings.Contains(got, "context=") {
+		t.Errorf("context sent twice: %q", got)
+	}
+	if q := h.chat.ReplyQueries(); len(q) != 2 || q[0].Oldest != rootTS {
+		t.Errorf("ListReplies calls = %+v, want two, the first after the root", q)
+	}
+}
+
+// A first mention in a thread someone else started reads the thread from
+// its root.
+func TestFirstMentionInThreadReadsThread(t *testing.T) {
+	h := newHarness(t)
+	h.chat.AddReply(channel, rootTS, chat.Message{TS: rootTS, UserID: "U2", Text: "deploy failed"})
+	h.chatter("U2", "log attached")
+	h.start()
+	h.reply("what went wrong?")
+	h.idle()
+	got := h.ag.Turns()[0].Message.Text
+	if strings.Count(got, `context="true"`) != 2 || strings.Index(got, "deploy failed") > strings.Index(got, "log attached") {
+		t.Errorf("message sent = %q", got)
+	}
+	if q := h.chat.ReplyQueries(); len(q) != 1 || q[0].Oldest != "" {
+		t.Errorf("ListReplies calls = %+v", q)
+	}
+}
+
+func TestContextTrimmed(t *testing.T) {
+	h := newHarness(t)
+	h.start()
+	h.mention("first")
+	h.idle()
+	for i := range maxContextMessages + 5 {
+		h.chatter("U2", fmt.Sprintf("note %d", i))
+	}
+	h.reply("summary?")
+	h.idle()
+	got := h.ag.Turns()[1].Message.Text
+	if n := strings.Count(got, `context="true"`); n != maxContextMessages {
+		t.Errorf("%d context messages, want %d", n, maxContextMessages)
+	}
+	if !strings.HasPrefix(got, "[sibot: 5 earlier messages") || strings.Contains(got, "note 4\n") || !strings.Contains(got, "note 5\n") {
+		t.Errorf("message sent = %q", got)
+	}
+
+	if n := len(trimContext([]chat.Message{{Text: strings.Repeat("x", maxContextChars)}, {Text: "y"}}).msgs); n != 1 {
+		t.Errorf("kept %d messages past the character limit, want 1", n)
+	}
+}
+
+func TestContextReadFails(t *testing.T) {
+	h := newHarness(t)
+	h.start()
+	h.mention("first")
+	h.idle()
+	h.chat.SetRepliesErr(errors.New("missing_scope"))
+	h.reply("second")
+	h.idle()
+	turns := h.ag.Turns()
+	if len(turns) != 2 || !strings.Contains(turns[1].Message.Text, "second") {
+		t.Fatalf("turns = %+v", turns)
+	}
+	if f := h.lastMessage().Content.Footer; !strings.Contains(f, noticeNoContext) {
+		t.Errorf("footer = %q, want the notice", f)
+	}
+}
+
 func TestDuplicateEvent(t *testing.T) {
 	h := newHarness(t)
 	h.start()
-	h.deliver(chat.Inbound{EventID: "Ev1", TS: rootTS, Text: "hi", Mention: true})
+	h.deliver(chat.Inbound{EventID: "Ev1", TS: rootTS, Text: "hi"})
 	h.idle()
-	h.deliver(chat.Inbound{EventID: "Ev1", TS: rootTS, Text: "hi", Mention: true})
+	h.deliver(chat.Inbound{EventID: "Ev1", TS: rootTS, Text: "hi"})
 	h.idle()
 	if n := len(h.ag.Turns()); n != 1 {
 		t.Errorf("%d turns, want 1", n)
@@ -307,13 +436,13 @@ func TestDuplicateEvent(t *testing.T) {
 func TestNotAllowed(t *testing.T) {
 	h := newHarness(t, func(c *Config) { c.AllowedUsers = []string{"U1"} })
 	h.start()
-	h.deliver(chat.Inbound{ChannelID: "C2", TS: rootTS, Text: "hi", Mention: true})
-	h.deliver(chat.Inbound{UserID: "U2", TS: rootTS, Text: "hi", Mention: true})
+	h.deliver(chat.Inbound{ChannelID: "C2", TS: rootTS, Text: "hi"})
+	h.deliver(chat.Inbound{UserID: "U2", TS: rootTS, Text: "hi"})
 	h.idle()
 	if len(h.ag.Turns()) != 0 || len(h.messages()) != 0 {
 		t.Errorf("answered: turns %+v, messages %+v", h.ag.Turns(), h.messages())
 	}
-	h.deliver(chat.Inbound{UserID: "U1", TS: rootTS, Text: "hi", Mention: true})
+	h.deliver(chat.Inbound{UserID: "U1", TS: rootTS, Text: "hi"})
 	h.idle()
 	if len(h.ag.Turns()) != 1 {
 		t.Error("allowed user not answered")
@@ -469,17 +598,18 @@ func TestArchivedThread(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	h.reply("no mention")
-	h.idle()
-	if n := len(h.ag.Turns()); n != 1 {
-		t.Fatalf("reply without mention in an archived thread was answered (%d turns)", n)
-	}
-
-	h.deliver(chat.Inbound{ThreadTS: rootTS, Text: "<@UBOT> back", Mention: true})
+	h.chatter("U2", "no mention")
+	h.reply("back")
 	h.idle()
 	turns := h.ag.Turns()
 	if len(turns) != 2 || turns[0].Session == turns[1].Session {
 		t.Fatalf("turns = %+v, want a second turn in a new session", turns)
+	}
+	// The new session gets the whole thread, its own earlier answer too.
+	got := turns[1].Message.Text
+	if strings.Count(got, `context="true"`) != 3 || strings.Count(got, `from_you="true"`) != 1 ||
+		!strings.Contains(got, "first") || !strings.Contains(got, "no mention") {
+		t.Errorf("message sent = %q", got)
 	}
 	if f := h.lastMessage().Content.Footer; !strings.Contains(f, noticeNewSession) {
 		t.Errorf("footer = %q, want the new-session notice", f)

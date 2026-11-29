@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"github.com/noi/sibot/internal/client/agent"
@@ -17,7 +18,8 @@ import (
 const (
 	footerThinking = "_Thinking…_"
 
-	noticeNewSession = "New session: this thread's earlier session has ended, so I don't remember what was said before."
+	noticeNewSession = "New session: this thread's earlier session has ended. I've read the thread again, but not the work done in that session."
+	noticeNoContext  = "Couldn't read the earlier messages in this thread, so I only saw the mention."
 
 	msgStoppedQueued = "⚠️ sibot is shutting down, so the messages it hadn't started on yet won't be answered. Send them again once it's back."
 	msgStopped       = "⚠️ sibot stopped before the answer was finished. Send your message again once it's back."
@@ -57,17 +59,8 @@ func (b *Bot) runTurn(ctx context.Context, key store.ThreadKey, msgs []chat.Inbo
 	}
 	active := err == nil && !th.Archived()
 	var notes []string
-	if !active {
-		// Only a mention starts a session. Replies without one can still
-		// reach the bot in a thread whose session it archived, since the
-		// chat client remembers the threads it posted in.
-		if !anyMention(msgs) {
-			log.InfoContext(ctx, "bot: ignoring reply in a thread without an active session")
-			return
-		}
-		if err == nil {
-			notes = append(notes, noticeNewSession)
-		}
+	if !active && err == nil {
+		notes = append(notes, noticeNewSession)
 	}
 
 	ref, err := b.chat.Post(ctx, key.ChannelID, key.RootTS, chat.Content{Footer: footerThinking})
@@ -84,7 +77,22 @@ func (b *Bot) runTurn(ctx context.Context, key store.ThreadKey, msgs []chat.Inbo
 		}
 	}
 
-	text := b.formatMessages(ctx, msgs)
+	prompt := func(oldest string, fresh bool) string {
+		tc, err := b.readThread(ctx, key, oldest, fresh, msgs)
+		if err != nil {
+			log.WarnContext(ctx, "bot: read thread", "err", err)
+			if !slices.Contains(notes, noticeNoContext) {
+				notes = append(notes, noticeNoContext)
+			}
+		}
+		return b.formatMessages(ctx, tc, msgs)
+	}
+	var text string
+	if active {
+		text = prompt(th.SeenTS, false)
+	} else {
+		text = prompt("", true)
+	}
 	sid := th.SessionID
 	if !active {
 		if sid, err = b.startSession(ctx, key, ch); err != nil {
@@ -111,12 +119,16 @@ func (b *Bot) runTurn(ctx context.Context, key store.ThreadKey, msgs []chat.Inbo
 			return
 		}
 		log = log.With("session", sid)
+		text = prompt("", true)
 		events, err = b.agent.RunTurn(ctx, sid, agent.UserMessage{Text: text})
 	}
 	if err != nil {
 		log.ErrorContext(ctx, "bot: run turn", "err", err)
 		finish(chat.Content{Markdown: msgSendFailed, Footer: footer(notes, nil)})
 		return
+	}
+	if err := b.store.MarkThreadSeen(ctx, key, msgs[len(msgs)-1].TS); err != nil {
+		log.WarnContext(ctx, "bot: mark thread seen", "err", err)
 	}
 
 	res := b.stream(events, r, notes)
@@ -150,15 +162,6 @@ func (b *Bot) runTurn(ctx context.Context, key store.ThreadKey, msgs []chat.Inbo
 		return
 	}
 	b.touch(ctx, log, key)
-}
-
-func anyMention(msgs []chat.Inbound) bool {
-	for _, m := range msgs {
-		if m.Mention {
-			return true
-		}
-	}
-	return false
 }
 
 func (b *Bot) touch(ctx context.Context, log *slog.Logger, key store.ThreadKey) {

@@ -44,6 +44,12 @@ CREATE TABLE provisions (
 	updated_at       INTEGER NOT NULL
 ) STRICT;
 `,
+	// 2: the newest message the session has seen; the bot no longer looks
+	// threads up without the team.
+	`
+ALTER TABLE threads ADD COLUMN seen_ts TEXT NOT NULL DEFAULT '';
+DROP INDEX threads_by_channel;
+`,
 }
 
 func migrate(ctx context.Context, db *sql.DB, migrations []string) error {

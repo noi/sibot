@@ -142,6 +142,7 @@ func (c *Client) toInbound(ev slackevents.EventsAPIEvent) (m chat.Inbound, check
 			return chat.Inbound{}, false, false
 		}
 		m.ChannelID, m.ThreadTS, m.TS, m.UserID, m.Text = e.Channel, e.ThreadTimeStamp, e.TimeStamp, e.User, e.Text
+		m.Mention = true
 		return normalize(m), false, true
 
 	case *slackevents.MessageEvent:

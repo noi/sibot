@@ -3,9 +3,11 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/noi/sibot/internal/strictyaml"
 )
@@ -17,18 +19,43 @@ type Config struct {
 	// environments/<Agent>.yaml under Dir. It is also the key of the
 	// provision record, so `run` uses the agent that provision made from them.
 	Agent string `yaml:"agent"`
+	// AllowedChannels are the only channels the bot answers in. Empty means
+	// it answers nowhere.
+	AllowedChannels []Channel `yaml:"allowed_channels"`
+	// AllowedUsers, when not empty, limits who the bot answers to. Empty
+	// means everyone who can post in an allowed channel.
+	AllowedUsers []string `yaml:"allowed_users"`
+	// ThreadIdleArchive is how long a thread stays quiet before its session
+	// is archived.
+	ThreadIdleArchive time.Duration `yaml:"thread_idle_archive"`
 	// Dir is the directory of the config file. Relative paths in the file,
 	// and the agents/ and environments/ directories, are resolved against it
 	// so sibot behaves the same whatever the working directory.
 	Dir string `yaml:"-"`
 }
 
+type Channel struct {
+	ID   string `yaml:"id"`
+	Mode Mode   `yaml:"mode"`
+}
+
+// Mode is how the bot holds sessions in a channel.
+type Mode string
+
+// ModeThread gives each Slack thread its own session. It is the only mode
+// so far; the field exists so a channel-wide mode can be added later.
+const ModeThread Mode = "thread"
+
 const (
-	DefaultDBPath = "sibot.db"
-	DefaultAgent  = "assistant"
+	DefaultDBPath            = "sibot.db"
+	DefaultAgent             = "assistant"
+	DefaultThreadIdleArchive = 72 * time.Hour
+	// minThreadIdleArchive catches a unit typo like "72s".
+	minThreadIdleArchive = time.Minute
 )
 
-// Default is the configuration for a directory without a config file.
+// Default is the configuration for a directory without a config file. It
+// allows no channels, so the bot answers no one.
 func Default(dir string) Config {
 	c := Config{Dir: dir}
 	c.fill()
@@ -48,8 +75,8 @@ func Load(path string) (Config, error) {
 	}
 	c.Dir = filepath.Dir(path)
 	c.fill()
-	if c.Agent != filepath.Base(c.Agent) {
-		return Config{}, fmt.Errorf("config: %s: agent %q must be a name, not a path", path, c.Agent)
+	if err := c.validate(); err != nil {
+		return Config{}, fmt.Errorf("config: %s: %w", path, err)
 	}
 	return c, nil
 }
@@ -64,4 +91,39 @@ func (c *Config) fill() {
 	if !filepath.IsAbs(c.DBPath) {
 		c.DBPath = filepath.Join(c.Dir, c.DBPath)
 	}
+	if c.ThreadIdleArchive == 0 {
+		c.ThreadIdleArchive = DefaultThreadIdleArchive
+	}
+	for i := range c.AllowedChannels {
+		if c.AllowedChannels[i].Mode == "" {
+			c.AllowedChannels[i].Mode = ModeThread
+		}
+	}
+}
+
+func (c *Config) validate() error {
+	if c.Agent != filepath.Base(c.Agent) {
+		return fmt.Errorf("agent %q must be a name, not a path", c.Agent)
+	}
+	if c.ThreadIdleArchive < minThreadIdleArchive {
+		return fmt.Errorf("thread_idle_archive %s is shorter than %s", c.ThreadIdleArchive, minThreadIdleArchive)
+	}
+	seen := map[string]bool{}
+	for _, ch := range c.AllowedChannels {
+		switch {
+		case ch.ID == "":
+			return errors.New("allowed_channels: an entry has no id")
+		case seen[ch.ID]:
+			return fmt.Errorf("allowed_channels: %s is listed twice", ch.ID)
+		case ch.Mode != ModeThread:
+			return fmt.Errorf("allowed_channels: %s: unknown mode %q (only %q is supported)", ch.ID, ch.Mode, ModeThread)
+		}
+		seen[ch.ID] = true
+	}
+	for _, u := range c.AllowedUsers {
+		if u == "" {
+			return errors.New("allowed_users: empty user ID")
+		}
+	}
+	return nil
 }

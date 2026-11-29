@@ -4,13 +4,20 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/noi/sibot/internal/client/agent/fake"
+	"github.com/noi/sibot/internal/client/chat"
+	chatfake "github.com/noi/sibot/internal/client/chat/fake"
 	"github.com/noi/sibot/internal/config"
+	"github.com/noi/sibot/internal/store"
 )
 
 // repoConfig points at the repository's own definition files, with the
@@ -50,15 +57,73 @@ func TestProvisionThenRun(t *testing.T) {
 		t.Errorf("second run output:\n%s", out.String())
 	}
 
-	if err := runBot(ctx, cfg); !errors.Is(err, errNotImplemented) {
-		t.Errorf("run after provision: err = %v, want errNotImplemented", err)
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	if err := runBot(ctx, cfg); err == nil || !strings.Contains(err.Error(), "ANTHROPIC_API_KEY") {
+		t.Errorf("run without API key: err = %v", err)
+	}
+	t.Setenv("ANTHROPIC_API_KEY", "test-key")
+	t.Setenv("SLACK_BOT_TOKEN", "xapp-swapped")
+	t.Setenv("SLACK_APP_TOKEN", "xoxb-swapped")
+	if err := runBot(ctx, cfg); err == nil || !strings.Contains(err.Error(), "swapped") {
+		t.Errorf("run with swapped Slack tokens: err = %v", err)
+	}
+}
+
+func TestServe(t *testing.T) {
+	ctx := context.Background()
+	cfg := repoConfig(t)
+	cfg.AllowedChannels = []config.Channel{{ID: "C1", Mode: config.ModeThread}}
+	api := fake.New()
+	if err := runProvision(ctx, cfg, api, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(ctx, store.Config{Path: cfg.DBPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	p, err := st.GetProvision(ctx, cfg.Agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ch := chatfake.New()
+	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- serve(runCtx, cfg, p, api, ch, st, slog.New(slog.DiscardHandler)) }()
+	if err := ch.Deliver(ctx, chat.Inbound{EventID: "Ev1", TeamID: "T1", ChannelID: "C1", TS: "1.1", UserID: "U1", Text: "hi", Mention: true}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		ms := ch.Messages()
+		if len(ms) == 1 && strings.Contains(ms[0].Content.Markdown, "hi") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no reply: %+v", ms)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+
+	turns := api.Turns()
+	if len(turns) != 1 {
+		t.Fatalf("turns = %+v", turns)
+	}
+	s, err := api.GetSession(ctx, turns[0].Session)
+	if err != nil || s.Agent != p.Agent || s.EnvironmentID != p.EnvironmentID {
+		t.Errorf("session = %+v, %v; want provisioned agent %+v and environment %s", s, err, p.Agent, p.EnvironmentID)
 	}
 }
 
 func TestParseFlags(t *testing.T) {
 	t.Chdir(t.TempDir())
 	cfg, err := parseFlags("run", nil)
-	if err != nil || cfg != config.Default(".") {
+	if err != nil || !reflect.DeepEqual(cfg, config.Default(".")) {
 		t.Errorf("no config.yaml: %+v, %v", cfg, err)
 	}
 	if _, err := parseFlags("run", []string{"-config", "missing.yaml"}); !errors.Is(err, os.ErrNotExist) {

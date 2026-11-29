@@ -9,7 +9,12 @@ import "context"
 type MessageRef struct{ ChannelID, TS string }
 
 // Inbound has an empty ThreadTS when the message is a thread's root.
-type Inbound struct{ EventID, TeamID, ChannelID, ThreadTS, TS, UserID, Text string }
+type Inbound struct {
+	EventID, TeamID, ChannelID, ThreadTS, TS, UserID, Text string
+	// Mention is true when the message mentions the bot. Replies in a thread
+	// the bot takes part in arrive without one.
+	Mention bool
+}
 
 func (m Inbound) RootTS() string {
 	if m.ThreadTS != "" {

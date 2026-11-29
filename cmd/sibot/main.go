@@ -7,12 +7,16 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
 
+	"github.com/noi/sibot/internal/bot"
 	"github.com/noi/sibot/internal/client/agent"
 	"github.com/noi/sibot/internal/client/agent/claude"
+	"github.com/noi/sibot/internal/client/chat"
+	"github.com/noi/sibot/internal/client/chat/slack"
 	"github.com/noi/sibot/internal/config"
 	"github.com/noi/sibot/internal/provision"
 	"github.com/noi/sibot/internal/store"
@@ -30,6 +34,8 @@ environments/ directories, are relative to the config file's directory.
 
 environment:
   ANTHROPIC_API_KEY  required by provision and run
+  SLACK_BOT_TOKEN    required by run: the Bot User OAuth Token (xoxb-…)
+  SLACK_APP_TOKEN    required by run: the App-Level Token for Socket Mode (xapp-…)
 `
 
 func main() {
@@ -41,8 +47,6 @@ func main() {
 		os.Exit(1)
 	}
 }
-
-var errNotImplemented = errors.New("not implemented yet")
 
 func run(ctx context.Context, args []string, stdout io.Writer) error {
 	if len(args) == 0 {
@@ -130,10 +134,51 @@ func runBot(ctx context.Context, cfg config.Config) error {
 
 	// The bot never creates agents or environments itself; that is
 	// provision's job, so a missing record stops it here.
-	if _, err := st.GetProvision(ctx, cfg.Agent); errors.Is(err, store.ErrNotFound) {
+	p, err := st.GetProvision(ctx, cfg.Agent)
+	if errors.Is(err, store.ErrNotFound) {
 		return fmt.Errorf("no agent %q provisioned in %s: run \"sibot provision\" first", cfg.Agent, cfg.DBPath)
 	} else if err != nil {
 		return err
 	}
-	return errNotImplemented
+
+	if os.Getenv("ANTHROPIC_API_KEY") == "" {
+		return errors.New("ANTHROPIC_API_KEY is not set")
+	}
+	sl, err := slack.New(slack.Config{
+		BotToken:    os.Getenv("SLACK_BOT_TOKEN"),
+		AppToken:    os.Getenv("SLACK_APP_TOKEN"),
+		KnownThread: st.HasActiveThread,
+	})
+	if err != nil {
+		return err
+	}
+	return serve(ctx, cfg, p, claude.New(claude.Config{}), sl, st, slog.Default())
+}
+
+// serve runs the bot until ctx is done.
+func serve(ctx context.Context, cfg config.Config, p store.Provision, ag agent.Client, ch chat.Client, st bot.Store, log *slog.Logger) error {
+	spec := bot.SessionSpec{Agent: p.Agent, EnvironmentID: p.EnvironmentID}
+	channels := make(map[string]bot.Channel, len(cfg.AllowedChannels))
+	for _, c := range cfg.AllowedChannels {
+		// config accepts only the thread mode for now.
+		channels[c.ID] = bot.Channel{Mode: bot.Mode(c.Mode), Session: spec}
+	}
+	b, err := bot.New(bot.Config{
+		Agent:        ag,
+		Chat:         ch,
+		Store:        st,
+		Channels:     channels,
+		AllowedUsers: cfg.AllowedUsers,
+		IdleArchive:  cfg.ThreadIdleArchive,
+		Logger:       log,
+	})
+	if err != nil {
+		return err
+	}
+	if len(channels) == 0 {
+		log.WarnContext(ctx, "sibot: allowed_channels is empty, so the bot will answer no one")
+	}
+	log.InfoContext(ctx, "sibot: running", "agent", p.Agent.ID, "agent_version", p.Agent.Version,
+		"environment", p.EnvironmentID, "channels", len(channels), "users", len(cfg.AllowedUsers))
+	return b.Run(ctx)
 }

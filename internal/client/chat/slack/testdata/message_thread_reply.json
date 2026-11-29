@@ -1,0 +1,30 @@
+{
+  "envelope_id": "env-message-01",
+  "type": "events_api",
+  "accepts_response_payload": false,
+  "retry_attempt": 0,
+  "retry_reason": "",
+  "payload": {
+    "token": "XXYYZZ",
+    "team_id": "T0SANDBOX",
+    "api_app_id": "A0SIBOT",
+    "type": "event_callback",
+    "event_id": "Ev0MESSAGE01",
+    "event_time": 1764396000,
+    "event_context": "4-eyJldCI6ImFwcF9tZW50aW9uIn0",
+    "is_ext_shared_channel": false,
+    "authorizations": [{"enterprise_id": null, "team_id": "T0SANDBOX", "user_id": "U0SIBOT", "is_bot": true, "is_enterprise_install": false}],
+    "event": {
+      "type": "message",
+      "client_msg_id": "6f1c1e0a-1111-4c3e-9f00-000000000001",
+      "user": "U0ALICE",
+      "text": "thanks, can you shorten it?",
+      "ts": "1764396400.000400",
+      "thread_ts": "1764396000.000100",
+      "parent_user_id": "U0ALICE",
+      "channel": "C0GENERAL",
+      "channel_type": "channel",
+      "event_ts": "1764396400.000400"
+    }
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "envelope_id": "env-message-04",
+  "type": "events_api",
+  "accepts_response_payload": false,
+  "retry_attempt": 0,
+  "retry_reason": "",
+  "payload": {
+    "token": "XXYYZZ",
+    "team_id": "T0SANDBOX",
+    "api_app_id": "A0SIBOT",
+    "type": "event_callback",
+    "event_id": "Ev0MESSAGE04",
+    "event_time": 1764396000,
+    "event_context": "4-eyJldCI6ImFwcF9tZW50aW9uIn0",
+    "is_ext_shared_channel": false,
+    "authorizations": [{"enterprise_id": null, "team_id": "T0SANDBOX", "user_id": "U0SIBOT", "is_bot": true, "is_enterprise_install": false}],
+    "event": {
+      "type": "message",
+      "client_msg_id": "6f1c1e0a-1111-4c3e-9f00-000000000004",
+      "user": "U0ALICE",
+      "text": "a reply in a thread the bot never joined",
+      "ts": "1764397000.001000",
+      "thread_ts": "1764390000.000900",
+      "parent_user_id": "U0CAROL",
+      "channel": "C0GENERAL",
+      "channel_type": "channel",
+      "event_ts": "1764397000.001000"
+    }
+  }
+}

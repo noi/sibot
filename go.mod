@@ -2,7 +2,11 @@ module github.com/noi/sibot
 
 go 1.27.1
 
-require github.com/anthropics/anthropic-sdk-go/v2 v2.15.0
+require (
+	github.com/anthropics/anthropic-sdk-go/v2 v2.15.0
+	github.com/gorilla/websocket v1.5.3
+	github.com/slack-go/slack v0.36.0
+)
 
 require (
 	github.com/bahlo/generic-list-go v0.2.0 // indirect

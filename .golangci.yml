@@ -17,3 +17,13 @@ linters:
               desc: go through internal/client/agent
             - pkg: github.com/slack-go/slack
               desc: go through internal/client/chat
+        # SQL and the driver stay behind internal/store's own types.
+        no-sql-outside-store:
+          files:
+            - "$all"
+            - "!**/internal/store/**"
+          deny:
+            - pkg: database/sql
+              desc: go through internal/store
+            - pkg: modernc.org/sqlite
+              desc: go through internal/store

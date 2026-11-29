@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strings"
 	"sync"
 
 	"github.com/slack-go/slack/slackevents"
@@ -14,10 +15,11 @@ import (
 	"github.com/noi/sibot/internal/client/chat"
 )
 
-// Run connects over Socket Mode and calls h for each app_mention; the bot
-// reads a thread with ListReplies when it is mentioned. Any other event is
-// acked and dropped, because an app set up before the bot stopped
-// subscribing to message.channels / message.groups still receives them.
+// Run connects over Socket Mode and calls h for each app_mention in a
+// channel and each message.im; the bot reads a channel thread with
+// ListReplies when it is mentioned. Any other event is acked and dropped,
+// because an app set up before the bot stopped subscribing to
+// message.channels / message.groups still receives them.
 //
 // Every envelope is acked as soon as it arrives, before any filtering, so the
 // handler never races Slack's 3-second deadline. Slack still redelivers an
@@ -110,20 +112,43 @@ func (c *Client) toInbound(ev slackevents.EventsAPIEvent) (chat.Inbound, bool) {
 	if ev.Type != slackevents.CallbackEvent || !isCallback {
 		return chat.Inbound{}, false
 	}
-	e, ok := ev.InnerEvent.Data.(*slackevents.AppMentionEvent)
-	if !ok {
-		return chat.Inbound{}, false
+	switch e := ev.InnerEvent.Data.(type) {
+	case *slackevents.AppMentionEvent:
+		// A DM arrives as message.im, mention or not; answering its
+		// app_mention twin too would answer the message twice.
+		if c.isBot(e.User, e.BotID) || e.Edited != nil || isDMChannel(e.Channel) {
+			return chat.Inbound{}, false
+		}
+		return normalize(chat.Inbound{
+			EventID: cb.EventID, TeamID: ev.TeamID,
+			ChannelID: e.Channel, ThreadTS: e.ThreadTimeStamp, TS: e.TimeStamp, UserID: e.User, Text: e.Text,
+			Links: parseLinks(e.Text, c.host),
+		}), true
+	case *slackevents.MessageEvent:
+		// message.channels / message.groups from an older setup land here
+		// too, and are dropped by the channel type.
+		if e.ChannelType != "im" || !dmSubtypes[e.SubType] || c.isBot(e.User, e.BotID) {
+			return chat.Inbound{}, false
+		}
+		return normalize(chat.Inbound{
+			EventID: cb.EventID, TeamID: ev.TeamID,
+			ChannelID: e.Channel, ThreadTS: e.ThreadTimeStamp, TS: e.TimeStamp, UserID: e.User, Text: e.Text,
+			Links: parseLinks(e.Text, c.host), IsDM: true,
+		}), true
 	}
-	// Bots are dropped, not just this one: two bots answering each other
-	// would burn API credits until someone notices.
-	if e.BotID != "" || e.User == "" || e.User == c.botUserID || e.Edited != nil {
-		return chat.Inbound{}, false
-	}
-	return normalize(chat.Inbound{
-		EventID: cb.EventID, TeamID: ev.TeamID,
-		ChannelID: e.Channel, ThreadTS: e.ThreadTimeStamp, TS: e.TimeStamp, UserID: e.User, Text: e.Text,
-		Links: parseLinks(e.Text, c.host),
-	}), true
+	return chat.Inbound{}, false
+}
+
+// dmSubtypes are the message subtypes that are a person writing to the bot.
+// The rest (message_changed, message_deleted, bot_message, joins, …) are
+// not, and the bot's own posts come back with no subtype, so they are
+// dropped by user instead.
+var dmSubtypes = map[string]bool{"": true, "thread_broadcast": true, "file_share": true}
+
+// isBot reports whether a message's author is a bot. All bots are dropped, not just this one: two bots answering each other would burn API
+// credits until someone notices.
+func (c *Client) isBot(user, botID string) bool {
+	return botID != "" || user == "" || user == c.botUserID
 }
 
 // Slack sets thread_ts == ts on a thread's root; Inbound leaves it empty.
@@ -133,3 +158,8 @@ func normalize(m chat.Inbound) chat.Inbound {
 	}
 	return m
 }
+
+// isDMChannel tells a 1:1 DM by its ID, for events and links that don't
+// carry the channel type. Group DMs can't be told this way: their IDs start
+// with G, like older private channels.
+func isDMChannel(id string) bool { return strings.HasPrefix(id, "D") }

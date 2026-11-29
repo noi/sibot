@@ -55,7 +55,7 @@ func toLink(raw string, u *url.URL, ownWorkspace bool) chat.Link {
 	if t := u.Query().Get("thread_ts"); slackTS.MatchString(t) {
 		l.ThreadTS = t
 	}
-	if strings.HasPrefix(l.ChannelID, "D") {
+	if isDMChannel(l.ChannelID) {
 		l.Problem = chat.LinkDM
 	}
 	return l

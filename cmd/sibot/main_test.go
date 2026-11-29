@@ -73,6 +73,7 @@ func TestServe(t *testing.T) {
 	ctx := context.Background()
 	cfg := repoConfig(t)
 	cfg.AllowedChannels = []config.Channel{{ID: "C1", Mode: config.ModeThread}}
+	cfg.DM = config.DM{Enabled: true, AllowedUsers: []string{"U1"}}
 	api := fake.New()
 	if err := runProvision(ctx, cfg, api, io.Discard); err != nil {
 		t.Fatal(err)
@@ -91,13 +92,19 @@ func TestServe(t *testing.T) {
 	runCtx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	go func() { done <- serve(runCtx, cfg, p, api, ch, st, slog.New(slog.DiscardHandler)) }()
-	if err := ch.Deliver(ctx, chat.Inbound{EventID: "Ev1", TeamID: "T1", ChannelID: "C1", TS: "1.1", UserID: "U1", Text: "hi"}); err != nil {
-		t.Fatal(err)
+	for _, m := range []chat.Inbound{
+		{EventID: "Ev1", TeamID: "T1", ChannelID: "C1", TS: "1.1", UserID: "U1", Text: "hi"},
+		{EventID: "Ev2", TeamID: "T1", ChannelID: "D1", TS: "1.2", UserID: "U1", Text: "dm", IsDM: true},
+	} {
+		if err := ch.Deliver(ctx, m); err != nil {
+			t.Fatal(err)
+		}
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		ms := ch.Messages()
-		if len(ms) == 1 && strings.Contains(ms[0].Content.Markdown, "hi") {
+		if len(ms) == 2 && strings.Contains(ms[0].Content.Markdown+ms[1].Content.Markdown, "hi") &&
+			strings.Contains(ms[0].Content.Markdown+ms[1].Content.Markdown, "dm") {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -111,12 +118,14 @@ func TestServe(t *testing.T) {
 	}
 
 	turns := api.Turns()
-	if len(turns) != 1 {
+	if len(turns) != 2 {
 		t.Fatalf("turns = %+v", turns)
 	}
-	s, err := api.GetSession(ctx, turns[0].Session)
-	if err != nil || s.Agent != p.Agent || s.EnvironmentID != p.EnvironmentID {
-		t.Errorf("session = %+v, %v; want provisioned agent %+v and environment %s", s, err, p.Agent, p.EnvironmentID)
+	for _, turn := range turns {
+		s, err := api.GetSession(ctx, turn.Session)
+		if err != nil || s.Agent != p.Agent || s.EnvironmentID != p.EnvironmentID {
+			t.Errorf("session = %+v, %v; want provisioned agent %+v and environment %s", s, err, p.Agent, p.EnvironmentID)
+		}
 	}
 }
 

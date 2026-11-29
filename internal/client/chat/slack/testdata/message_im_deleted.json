@@ -1,0 +1,43 @@
+{
+  "envelope_id": "env-im-07",
+  "type": "events_api",
+  "accepts_response_payload": false,
+  "retry_attempt": 0,
+  "retry_reason": "",
+  "payload": {
+    "token": "XXYYZZ",
+    "team_id": "T0SANDBOX",
+    "api_app_id": "A0SIBOT",
+    "type": "event_callback",
+    "event_id": "Ev0IM07",
+    "event_time": 1764398000,
+    "event_context": "4-eyJldCI6Im1lc3NhZ2UifQ",
+    "is_ext_shared_channel": false,
+    "authorizations": [
+      {
+        "enterprise_id": null,
+        "team_id": "T0SANDBOX",
+        "user_id": "U0SIBOT",
+        "is_bot": true,
+        "is_enterprise_install": false
+      }
+    ],
+    "event": {
+      "type": "message",
+      "subtype": "message_deleted",
+      "hidden": true,
+      "deleted_ts": "1764398100.000300",
+      "previous_message": {
+        "type": "message",
+        "user": "U0ALICE",
+        "text": "shorter, please",
+        "ts": "1764398100.000300",
+        "thread_ts": "1764398000.000100"
+      },
+      "channel": "D0ALICE",
+      "channel_type": "im",
+      "ts": "1764398150.000700",
+      "event_ts": "1764398150.000700"
+    }
+  }
+}

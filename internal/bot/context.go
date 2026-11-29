@@ -33,6 +33,12 @@ func (b *Bot) readThread(ctx context.Context, key store.ThreadKey, oldest string
 	if len(msgs) == 1 && msgs[0].ThreadTS == "" {
 		return threadContext{}, nil
 	}
+	// Every message in a DM thread is a turn, so a running session has seen
+	// them all. A new one still reads the thread, to pick up after an
+	// archived session.
+	if msgs[0].IsDM && !fresh {
+		return threadContext{}, nil
+	}
 	rctx, cancel := context.WithTimeout(ctx, readThreadTimeout)
 	defer cancel()
 	got, err := b.chat.ListReplies(rctx, key.ChannelID, key.RootTS, oldest, msgs[len(msgs)-1].TS)

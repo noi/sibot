@@ -58,3 +58,29 @@ func TestUpdateUnknownMessage(t *testing.T) {
 		t.Fatal("Update of unknown message succeeded")
 	}
 }
+
+func TestListReplies(t *testing.T) {
+	ctx := context.Background()
+	c := fake.New()
+	c.AddReply("C1", "1.000100", chat.Message{TS: "1.000100", UserID: "U1", Text: "root"})
+	c.AddReply("C1", "1.000100", chat.Message{TS: "1.000300", UserID: "U2", Text: "later"})
+	c.AddReply("C1", "1.000100", chat.Message{TS: "1.000200", UserID: "U2", Text: "earlier"})
+	ref, err := c.Post(ctx, "C1", "1.000100", chat.Content{Markdown: "answer"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ref.TS != "1.000301" {
+		t.Errorf("posted at %s, want right after the newest message", ref.TS)
+	}
+
+	got, err := c.ListReplies(ctx, "C1", "1.000100", "1.000100", "1.000400")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || got[0].Text != "earlier" || got[1].Text != "later" || !got[2].Self {
+		t.Errorf("got %+v", got)
+	}
+	if q := c.ReplyQueries(); len(q) != 1 || q[0] != (fake.ReplyQuery{ChannelID: "C1", RootTS: "1.000100", Oldest: "1.000100", Latest: "1.000400"}) {
+		t.Errorf("queries = %+v", q)
+	}
+}

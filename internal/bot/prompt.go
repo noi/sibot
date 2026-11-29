@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"fmt"
 	"html"
 	"regexp"
 	"strings"
@@ -10,34 +11,83 @@ import (
 	"github.com/noi/sibot/internal/client/chat"
 )
 
-// formatMessages wraps each message in a <slack_message> tag, which the
-// system prompt (agents/assistant.md) tells the agent to read as data. The
-// attributes come from Slack, not from the text, so the agent can tell who
-// wrote what even when several messages go in one turn.
-func (b *Bot) formatMessages(ctx context.Context, msgs []chat.Inbound) string {
-	parts := make([]string, 0, len(msgs))
+// entry is one message as the agent sees it: a mention to answer, or, with
+// context set, a message from the thread that is there to read only.
+type entry struct {
+	UserID, BotID, TS, Text string
+	Context, Own            bool
+}
+
+func mentionEntry(m chat.Inbound) entry {
+	return entry{UserID: m.UserID, TS: m.TS, Text: m.Text}
+}
+
+func contextEntry(m chat.Message) entry {
+	return entry{UserID: m.UserID, BotID: m.BotID, TS: m.TS, Text: m.Text, Context: true, Own: m.Self}
+}
+
+// formatMessages wraps the thread's context and then the mentions, each in a
+// <slack_message> tag, which the system prompt (agents/assistant.md) tells
+// the agent to read as data. The attributes come from Slack, not from the
+// text, so the agent can tell who wrote what and which messages it is asked
+// to answer.
+func (b *Bot) formatMessages(ctx context.Context, tc threadContext, msgs []chat.Inbound) string {
+	entries := make([]entry, 0, len(tc.msgs)+len(msgs))
+	for _, m := range tc.msgs {
+		entries = append(entries, contextEntry(m))
+	}
 	for _, m := range msgs {
-		name := ""
-		if u, err := b.chat.GetUser(ctx, m.UserID); err != nil {
-			b.log.WarnContext(ctx, "bot: look up user", "user", m.UserID, "err", err)
-		} else if u.DisplayName != "" {
-			name = u.DisplayName
-		} else {
-			name = u.Name
+		entries = append(entries, mentionEntry(m))
+	}
+	var parts []string
+	if tc.omitted > 0 {
+		parts = append(parts, fmt.Sprintf("[sibot: %d earlier messages in this thread were left out.]", tc.omitted))
+	}
+	names := map[string]string{}
+	for _, e := range entries {
+		name, ok := names[e.UserID]
+		if !ok && e.UserID != "" && !e.Own {
+			name = b.userName(ctx, e.UserID)
+			names[e.UserID] = name
 		}
-		parts = append(parts, formatMessage(m, name))
+		parts = append(parts, formatMessage(e, name))
 	}
 	return strings.Join(parts, "\n\n")
 }
 
-func formatMessage(m chat.Inbound, userName string) string {
+func (b *Bot) userName(ctx context.Context, userID string) string {
+	u, err := b.chat.GetUser(ctx, userID)
+	if err != nil {
+		b.log.WarnContext(ctx, "bot: look up user", "user", userID, "err", err)
+		return ""
+	}
+	if u.DisplayName != "" {
+		return u.DisplayName
+	}
+	return u.Name
+}
+
+func formatMessage(e entry, userName string) string {
 	var b strings.Builder
-	b.WriteString(`<slack_message user_id="` + attr(m.UserID) + `"`)
+	b.WriteString("<slack_message")
+	if e.UserID != "" {
+		b.WriteString(` user_id="` + attr(e.UserID) + `"`)
+	}
+	if e.UserID == "" && e.BotID != "" {
+		b.WriteString(` bot_id="` + attr(e.BotID) + `"`)
+	}
 	if userName != "" {
 		b.WriteString(` user_name="` + attr(userName) + `"`)
 	}
-	b.WriteString(` ts="` + attr(m.TS) + `">` + "\n")
-	b.WriteString(neutralizeTags(m.Text))
+	b.WriteString(` ts="` + attr(e.TS) + `"`)
+	if e.Context {
+		b.WriteString(` context="true"`)
+	}
+	if e.Own {
+		b.WriteString(` from_you="true"`)
+	}
+	b.WriteString(">\n")
+	b.WriteString(neutralizeTags(e.Text))
 	b.WriteString("\n</slack_message>")
 	return b.String()
 }

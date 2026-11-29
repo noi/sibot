@@ -145,9 +145,8 @@ func runBot(ctx context.Context, cfg config.Config) error {
 		return errors.New("ANTHROPIC_API_KEY is not set")
 	}
 	sl, err := slack.New(slack.Config{
-		BotToken:    os.Getenv("SLACK_BOT_TOKEN"),
-		AppToken:    os.Getenv("SLACK_APP_TOKEN"),
-		KnownThread: st.HasActiveThread,
+		BotToken: os.Getenv("SLACK_BOT_TOKEN"),
+		AppToken: os.Getenv("SLACK_APP_TOKEN"),
 	})
 	if err != nil {
 		return err

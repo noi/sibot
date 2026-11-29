@@ -91,7 +91,7 @@ func TestServe(t *testing.T) {
 	runCtx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	go func() { done <- serve(runCtx, cfg, p, api, ch, st, slog.New(slog.DiscardHandler)) }()
-	if err := ch.Deliver(ctx, chat.Inbound{EventID: "Ev1", TeamID: "T1", ChannelID: "C1", TS: "1.1", UserID: "U1", Text: "hi", Mention: true}); err != nil {
+	if err := ch.Deliver(ctx, chat.Inbound{EventID: "Ev1", TeamID: "T1", ChannelID: "C1", TS: "1.1", UserID: "U1", Text: "hi"}); err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(5 * time.Second)

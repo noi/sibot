@@ -24,11 +24,6 @@ type Config struct {
 	// only to open the Socket Mode connection.
 	AppToken string
 
-	// KnownThread is asked about a thread reply when the client hasn't seen
-	// the bot take part in that thread since it started, e.g. after a
-	// restart. It runs in the event's goroutine, after the ack. Nil means no.
-	KnownThread func(ctx context.Context, channelID, threadTS string) bool
-
 	// APIURL overrides the Web API base URL, e.g. "http://127.0.0.1:1234/api/".
 	APIURL     string
 	HTTPClient *http.Client
@@ -36,13 +31,11 @@ type Config struct {
 }
 
 type Client struct {
-	api     *slack.Client
-	log     *slog.Logger
-	known   func(ctx context.Context, channelID, threadTS string) bool
-	threads *threadSet
+	api *slack.Client
+	log *slog.Logger
 
 	// Set by Run from auth.test before any event is handled.
-	botUserID string
+	botUserID, botID string
 }
 
 // New checks the token prefixes up front: the two tokens come from different
@@ -72,10 +65,8 @@ func New(cfg Config) (*Client, error) {
 		log = slog.Default()
 	}
 	return &Client{
-		api:     slack.New(cfg.BotToken, opts...),
-		log:     log,
-		known:   cfg.KnownThread,
-		threads: newThreadSet(),
+		api: slack.New(cfg.BotToken, opts...),
+		log: log,
 	}, nil
 }
 
@@ -106,11 +97,6 @@ func (c *Client) Post(ctx context.Context, channelID, threadTS string, content c
 	ch, ts, err := c.api.PostMessageContext(ctx, channelID, opts...)
 	if err != nil {
 		return chat.MessageRef{}, fmt.Errorf("slack chat.postMessage to %s: %w", channelID, err)
-	}
-	if threadTS != "" {
-		c.threads.add(ch, threadTS)
-	} else {
-		c.threads.add(ch, ts)
 	}
 	return chat.MessageRef{ChannelID: ch, TS: ts}, nil
 }

@@ -2,7 +2,7 @@
 
 sibot = **S**lack **I**ntelligence **Bot**: a Slack bot that talks to Claude Managed Agents.
 
-Mention the bot to start a session in a thread; replies in that thread continue the same session (one session per thread).
+Mention the bot to start a session in a thread; later mentions in that thread continue the same session (one session per thread). The bot answers only when mentioned, but it reads the thread, so a mention can refer to what others wrote there.
 
 ## Layout
 
@@ -68,12 +68,13 @@ It stops on SIGINT or SIGTERM, after telling the threads with an unfinished turn
 
 How thread mode behaves:
 
-- A mention in an allowed channel, from an allowed user, starts a session for the thread (the mention's own thread if it is a root message). Messages from other channels and users are ignored without a reply.
+- A mention in an allowed channel, from an allowed user, starts a session for the thread (the mention's own thread if it is a root message), and later mentions in the thread continue it. Messages from other channels and users are ignored without a reply.
+- Replies without a mention are never answered and start nothing. When the bot is next mentioned in the thread, it reads the thread with `conversations.replies` and sends the agent the messages posted since its last turn there, from anyone, marked as context apart from the mention it answers. A session's first turn gets the whole thread, the bot's own earlier posts included. At most the newest 50 messages and 16,000 characters go along; the agent is told how many were left out. If the thread can't be read, the turn goes ahead with the mention alone and the footer says so. A mention that starts a thread gets no context: messages outside the thread aren't read.
 - The reply is posted at once with a "Thinking…" footer and edited as the agent writes. Edits go out at most once every 1.2 s across the whole bot, which keeps `chat.update` under its Tier 3 limit; the newest text is sent, so nothing is lost by skipping edits.
 - Only a turn that ends with `end_turn` is posted as an answer, with the token usage in the footer. Any other end (`requires_action`, `budget_reached`, `refusal`, `retries_exhausted`, a lost stream) replaces the text with a warning.
-- Messages that arrive while a turn is running wait and go to the agent together as the next turn.
-- Each message reaches the agent wrapped in `<slack_message user_id="…" user_name="…" ts="…">`. Text that looks like a `slack_message` tag inside a message is escaped, so a message can't close its own tag.
-- After `thread_idle_archive` without messages the session is archived. Replies in that thread are then ignored until someone mentions the bot, which starts a new session that doesn't remember the old one. The same happens when the API ends a session (`terminated`); if that's noticed when sending, the bot moves to a new session right away.
+- Mentions that arrive while a turn is running wait and go to the agent together as the next turn.
+- Each message reaches the agent wrapped in `<slack_message user_id="…" user_name="…" ts="…">`; context messages also carry `context="true"`, and the bot's own posts `from_you="true"`. Text that looks like a `slack_message` tag inside a message is escaped, so a message can't close its own tag.
+- After `thread_idle_archive` without a turn the session is archived. The next mention in that thread starts a new session, which gets the thread's messages but not the old session's work (files, tool results). The same happens when the API ends a session (`terminated`); if that's noticed when sending, the bot moves to a new session right away.
 - Slack event IDs are remembered for 48 hours so a redelivered event isn't answered twice.
 
 ## Slack app setup
@@ -85,15 +86,17 @@ Create the app in a sandbox workspace, not your company's. sibot receives events
    - `app_mentions:read`: receive mentions
    - `chat:write`: post and update replies
    - `users:read`: look up who wrote a message
-   - `channels:history`: receive thread replies in public channels (`groups:history` for private ones)
+   - `channels:history`: read the thread when mentioned (`conversations.replies`) in public channels (`groups:history` for private ones)
 
    Install the app to get `SLACK_BOT_TOKEN` (`xoxb-…`). Reinstall after changing scopes.
+
+   `conversations.replies` is a Tier 3 method for an app installed in its own workspace. Slack limits it much more tightly for apps distributed outside the Marketplace; sibot isn't meant to be distributed that way.
 3. **Event subscriptions** (Event Subscriptions → Subscribe to bot events): `app_mention` and `message.channels` (`message.groups` for private channels).
 4. Invite the bot to each channel it should answer in (`/invite @sibot`).
 
 Scopes and event subscriptions are configured separately: a scope only allows an event, it doesn't subscribe to it, and without the subscription Slack sends nothing. Likewise the two tokens come from different pages and aren't interchangeable; sibot checks their prefixes on startup.
 
-The bot answers mentions, and replies without a mention in threads it is already part of. It ignores messages from bots (including its own), edits and deletions. DMs aren't supported yet.
+The bot answers only mentions, in a thread too. It ignores mentions from bots (including its own) and edits. DMs aren't supported yet. The `message.channels` / `message.groups` events are acked and dropped for now; the thread is read with `conversations.replies` instead.
 
 ## Development
 

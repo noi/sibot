@@ -1,6 +1,8 @@
 // Package bot is sibot's thread mode: a mention in an allowed channel starts
-// a Managed Agents session for that Slack thread, and later messages in the
-// thread continue it. The reply is posted at once and edited as the agent
+// a Managed Agents session for that Slack thread, and later mentions in the
+// thread continue it. Messages without a mention are never answered; the
+// ones posted since the session's last turn go to the agent as context with
+// the next mention. The reply is posted at once and edited as the agent
 // writes.
 //
 // It depends only on agent.Client, chat.Client and a small Store interface,
@@ -8,13 +10,11 @@
 package bot
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -30,6 +30,7 @@ type Store interface {
 	GetThread(ctx context.Context, key store.ThreadKey) (store.Thread, error)
 	TouchThread(ctx context.Context, key store.ThreadKey) error
 	MarkThreadArchived(ctx context.Context, key store.ThreadKey) error
+	MarkThreadSeen(ctx context.Context, key store.ThreadKey, ts string) error
 	ListIdleThreads(ctx context.Context, idle time.Duration) ([]store.Thread, error)
 	PruneEvents(ctx context.Context) (int64, error)
 }
@@ -228,25 +229,8 @@ func (b *Bot) next(key store.ThreadKey) []chat.Inbound {
 	}
 	// Each message is handled in its own goroutine, so they can queue out
 	// of order.
-	slices.SortStableFunc(msgs, func(a, b chat.Inbound) int { return compareTS(a.TS, b.TS) })
+	slices.SortStableFunc(msgs, func(a, b chat.Inbound) int { return chat.CompareTS(a.TS, b.TS) })
 	return msgs
-}
-
-// compareTS orders Slack timestamps ("1700000000.000100"), whose two parts
-// are decimal integers.
-func compareTS(a, b string) int {
-	ai, af, _ := strings.Cut(a, ".")
-	bi, bf, _ := strings.Cut(b, ".")
-	if c := cmp.Compare(len(ai), len(bi)); c != 0 {
-		return c
-	}
-	if c := cmp.Compare(ai, bi); c != 0 {
-		return c
-	}
-	if c := cmp.Compare(len(af), len(bf)); c != 0 {
-		return c
-	}
-	return cmp.Compare(af, bf)
 }
 
 // work runs turns for the thread until its queue is empty. Messages that

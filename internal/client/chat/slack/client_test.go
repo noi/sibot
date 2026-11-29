@@ -37,6 +37,9 @@ type stubSlack struct {
 	t      *testing.T
 	srv    *httptest.Server
 	routes map[string]string
+	// pages, when set for a method, answers by the request's cursor
+	// ("" for the first page) instead of routes.
+	pages map[string]map[string]string
 
 	mu   sync.Mutex
 	reqs []recorded
@@ -91,6 +94,9 @@ func (s *stubSlack) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body, ok := s.routes[method]
+	if p, paged := s.pages[method]; paged {
+		body, ok = p[r.Form.Get("cursor")]
+	}
 	if !ok {
 		body = `{"ok":false,"error":"unknown_method"}`
 	}
@@ -213,11 +219,6 @@ func TestPost(t *testing.T) {
 		{"type":"section","text":{"type":"mrkdwn","text":"*Summary*\n\n• *one*\n• <https://e.com|two>"}},
 		{"type":"context","elements":[{"type":"mrkdwn","text":"_thinking…_"}]}
 	]`)
-
-	// The bot now takes part in the thread.
-	if !c.threads.has("C0GENERAL", "1764396000.000100") {
-		t.Error("thread not remembered after Post")
-	}
 }
 
 func TestPostEmptyContent(t *testing.T) {
@@ -306,14 +307,15 @@ const authTestJSON = `{"ok":true,"url":"https://sandbox.slack.com/","team":"Sand
 
 // TestRun drives Run over a stub Socket Mode connection: every envelope is
 // acked, including the dropped ones, and the handler runs without holding
-// up the acks.
+// up the acks. In the thread the bot was just mentioned in, a reply without
+// a mention is dropped and one with a mention is delivered.
 func TestRun(t *testing.T) {
 	s := newStubSlack(t, map[string]string{"auth.test": authTestJSON})
 	s.envelopes = []string{
-		"app_mention_root",     // delivered
-		"message_from_self",    // dropped
-		"message_thread_reply", // delivered: the bot was mentioned in this thread
-		"message_unknown_thread",
+		"app_mention_root",
+		"message_thread_reply",
+		"message_thread_reply_with_mention",
+		"app_mention_in_thread",
 	}
 	c := s.client(t, Config{})
 
@@ -342,7 +344,7 @@ func TestRun(t *testing.T) {
 			t.Fatalf("acked only %v", acked)
 		}
 	}
-	for _, id := range []string{"env-mention-01", "env-message-06", "env-message-01", "env-message-04"} {
+	for _, id := range []string{"env-mention-01", "env-message-01", "env-message-02", "env-mention-02"} {
 		if !acked[id] {
 			t.Errorf("envelope %s not acked", id)
 		}
@@ -361,8 +363,8 @@ func TestRun(t *testing.T) {
 	for _, m := range inbound {
 		ids[m.EventID] = true
 	}
-	if !ids["Ev0MENTION01"] || !ids["Ev0MESSAGE01"] {
-		t.Errorf("handler got %+v, want the mention and the thread reply", inbound)
+	if !ids["Ev0MENTION01"] || !ids["Ev0MENTION02"] {
+		t.Errorf("handler got %+v, want the two mentions", inbound)
 	}
 	select {
 	case m := <-got:
@@ -383,6 +385,70 @@ func TestRun(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Run didn't return after cancel")
+	}
+}
+
+func TestListReplies(t *testing.T) {
+	s := newStubSlack(t, nil)
+	// Slack puts the root first on every page, before oldest or not.
+	root := `{"type":"message","user":"U0ALICE","text":"deploy failed","ts":"1764396000.000100","thread_ts":"1764396000.000100"}`
+	s.pages = map[string]map[string]string{"conversations.replies": {
+		"": `{"ok":true,"has_more":true,"response_metadata":{"next_cursor":"p2"},"messages":[` + root + `,
+			{"type":"message","user":"U0BOB","text":"seen already","ts":"1764396100.000100","thread_ts":"1764396000.000100"},
+			{"type":"message","user":"U0BOB","text":"log attached","ts":"1764396200.000100","thread_ts":"1764396000.000100"},
+			{"type":"message","subtype":"channel_join","user":"U0CAROL","text":"<@U0CAROL> has joined","ts":"1764396250.000100"},
+			{"type":"message","subtype":"bot_message","bot_id":"B0SIBOT","user":"U0SIBOT","text":"It's the cache.","ts":"1764396300.000100","thread_ts":"1764396000.000100"}]}`,
+		"p2": `{"ok":true,"has_more":false,"messages":[` + root + `,
+			{"type":"message","subtype":"bot_message","bot_id":"B0OTHER","text":"build #12 red","ts":"1764396400.000100","thread_ts":"1764396000.000100"}]}`,
+	}}
+	c := s.client(t, Config{})
+	c.botUserID, c.botID = testBotUserID, "B0SIBOT"
+
+	got, err := c.ListReplies(context.Background(), "C0GENERAL", "1764396000.000100", "1764396100.000100", "1764396500.000100")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []chat.Message{
+		{TS: "1764396200.000100", UserID: "U0BOB", Text: "log attached"},
+		{TS: "1764396300.000100", UserID: "U0SIBOT", BotID: "B0SIBOT", Text: "It's the cache.", Self: true},
+		{TS: "1764396400.000100", BotID: "B0OTHER", Text: "build #12 red"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %+v\nwant %+v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("message %d = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+
+	var reqs []recorded
+	for _, r := range s.requests() {
+		if r.path == "/api/conversations.replies" {
+			reqs = append(reqs, r)
+		}
+	}
+	if len(reqs) != 2 || reqs[1].form.Get("cursor") != "p2" {
+		t.Fatalf("requests = %+v, want two pages", reqs)
+	}
+	for key, want := range map[string]string{
+		"channel": "C0GENERAL", "ts": "1764396000.000100",
+		"oldest": "1764396100.000100", "latest": "1764396500.000100", "limit": "200",
+	} {
+		if got := reqs[0].form.Get(key); got != want {
+			t.Errorf("%s = %q, want %q", key, got, want)
+		}
+	}
+	if reqs[0].token != testBotToken {
+		t.Errorf("token = %q, want the bot token", reqs[0].token)
+	}
+}
+
+func TestListRepliesError(t *testing.T) {
+	s := newStubSlack(t, map[string]string{"conversations.replies": `{"ok":false,"error":"missing_scope","needed":"channels:history"}`})
+	c := s.client(t, Config{})
+	if _, err := c.ListReplies(context.Background(), "C1", "1.0", "", ""); err == nil || !strings.Contains(err.Error(), "missing_scope") {
+		t.Errorf("err = %v", err)
 	}
 }
 

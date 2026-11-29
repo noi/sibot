@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/slack-go/slack/slackevents"
@@ -64,6 +65,18 @@ func TestToInbound(t *testing.T) {
 				Text: "<@U0SIBOT> and what about next week?",
 			},
 		},
+		{
+			fixture: "app_mention_with_link",
+			want: chat.Inbound{
+				EventID: "Ev0MENTION03", TeamID: "T0SANDBOX", ChannelID: "C0GENERAL",
+				TS: "1764396400.000400", UserID: "U0ALICE",
+				Text: "<@U0SIBOT> what was decided in <https://sandbox.slack.com/archives/C0DEPLOY/p1764390000000100?thread_ts=1764390000.000100&amp;cid=C0DEPLOY|this thread>?",
+				Links: []chat.Link{{
+					URL:       "https://sandbox.slack.com/archives/C0DEPLOY/p1764390000000100?thread_ts=1764390000.000100&cid=C0DEPLOY",
+					ChannelID: "C0DEPLOY", TS: "1764390000.000100", ThreadTS: "1764390000.000100",
+				}},
+			},
+		},
 		{fixture: "app_mention_edited", drop: true},
 		{fixture: "app_mention_from_bot", drop: true},
 		// Message events arrive while the app is subscribed to
@@ -79,7 +92,7 @@ func TestToInbound(t *testing.T) {
 		{fixture: "message_changed", drop: true},
 		{fixture: "message_deleted", drop: true},
 	}
-	c := &Client{botUserID: testBotUserID}
+	c := &Client{botUserID: testBotUserID, host: "sandbox.slack.com"}
 	for _, tt := range tests {
 		t.Run(tt.fixture, func(t *testing.T) {
 			_, ev := loadEnvelope(t, tt.fixture)
@@ -93,7 +106,7 @@ func TestToInbound(t *testing.T) {
 			if !ok {
 				t.Fatal("dropped")
 			}
-			if got != tt.want {
+			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("got  %+v\nwant %+v", got, tt.want)
 			}
 		})

@@ -1,6 +1,7 @@
 // Package fake is an in-memory chat.Client for tests.
 // Inject inbound messages with Deliver, add messages that don't mention the
-// bot with AddReply, and inspect what was posted with Messages.
+// bot with AddReply, set up channels other than the ones messages arrive in
+// with SetConversation, and inspect what was posted with Messages.
 package fake
 
 import (
@@ -37,13 +38,21 @@ type Client struct {
 	lastMicros   int64
 	replyQueries []ReplyQuery
 	repliesErr   error
+	// conversations and members are what GetConversation and HasMember
+	// answer; a channel not in them is one the bot can't see.
+	conversations  map[string]chat.Conversation
+	members        map[string][]string
+	messageQueries []chat.MessageRef
+	memberQueries  []string
 }
 
 func New() *Client {
 	return &Client{
-		inbox:   make(chan chat.Inbound),
-		users:   map[string]chat.User{},
-		threads: map[string][]chat.Message{},
+		inbox:         make(chan chat.Inbound),
+		users:         map[string]chat.User{},
+		threads:       map[string][]chat.Message{},
+		conversations: map[string]chat.Conversation{},
+		members:       map[string][]string{},
 	}
 }
 
@@ -150,6 +159,64 @@ func (c *Client) ReplyQueries() []ReplyQuery {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return append([]ReplyQuery(nil), c.replyQueries...)
+}
+
+// SetConversation makes the channel visible to GetConversation and
+// HasMember, with these members. Add its messages with AddReply: a message
+// is top level when its TS is the root's.
+func (c *Client) SetConversation(conv chat.Conversation, members ...string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.conversations[conv.ID] = conv
+	c.members[conv.ID] = members
+}
+
+func (c *Client) GetConversation(_ context.Context, channelID string) (chat.Conversation, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	conv, ok := c.conversations[channelID]
+	if !ok {
+		return chat.Conversation{}, fmt.Errorf("conversation %s: channel_not_found", channelID)
+	}
+	return conv, nil
+}
+
+func (c *Client) HasMember(_ context.Context, channelID, userID string) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.memberQueries = append(c.memberQueries, channelID)
+	if _, ok := c.conversations[channelID]; !ok {
+		return false, fmt.Errorf("conversation %s: channel_not_found", channelID)
+	}
+	return slices.Contains(c.members[channelID], userID), nil
+}
+
+// GetMessage finds a message added with AddReply as its thread's root.
+func (c *Client) GetMessage(_ context.Context, channelID, ts string) (chat.Message, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.messageQueries = append(c.messageQueries, chat.MessageRef{ChannelID: channelID, TS: ts})
+	thread := c.threads[channelID+"/"+ts]
+	for _, m := range thread {
+		if m.TS == ts {
+			m.ReplyCount = len(thread) - 1
+			return m, nil
+		}
+	}
+	return chat.Message{}, fmt.Errorf("message %s/%s: %w", channelID, ts, chat.ErrNotFound)
+}
+
+func (c *Client) MessageQueries() []chat.MessageRef {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]chat.MessageRef(nil), c.messageQueries...)
+}
+
+// MemberQueries are the channels of the HasMember calls.
+func (c *Client) MemberQueries() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.memberQueries...)
 }
 
 func (c *Client) Update(_ context.Context, ref chat.MessageRef, content chat.Content) error {

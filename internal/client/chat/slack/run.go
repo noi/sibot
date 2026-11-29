@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"sync"
 
 	"github.com/slack-go/slack/slackevents"
@@ -29,6 +30,9 @@ func (c *Client) Run(ctx context.Context, h chat.Handler) error {
 		return fmt.Errorf("slack auth.test: %w", err)
 	}
 	c.botUserID, c.botID = auth.UserID, auth.BotID
+	if u, err := url.Parse(auth.URL); err == nil {
+		c.host = u.Hostname()
+	}
 
 	sm := socketmode.New(c.api)
 	smCtx, cancel := context.WithCancel(ctx)
@@ -117,6 +121,7 @@ func (c *Client) toInbound(ev slackevents.EventsAPIEvent) (chat.Inbound, bool) {
 	return normalize(chat.Inbound{
 		EventID: cb.EventID, TeamID: ev.TeamID,
 		ChannelID: e.Channel, ThreadTS: e.ThreadTimeStamp, TS: e.TimeStamp, UserID: e.User, Text: e.Text,
+		Links: parseLinks(e.Text, c.host),
 	}), true
 }
 

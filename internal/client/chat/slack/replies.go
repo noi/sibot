@@ -59,10 +59,7 @@ func (c *Client) ListReplies(ctx context.Context, channelID, rootTS, oldest, lat
 			if !replySubtypes[m.SubType] || m.Text == "" {
 				continue
 			}
-			out = append(out, chat.Message{
-				TS: m.Timestamp, UserID: m.User, BotID: m.BotID, Text: m.Text,
-				Self: (c.botUserID != "" && m.User == c.botUserID) || (c.botID != "" && m.BotID == c.botID),
-			})
+			out = append(out, c.toMessage(m))
 		}
 		if !more || cursor == "" {
 			break

@@ -77,6 +77,7 @@ func (b *Bot) runTurn(ctx context.Context, key store.ThreadKey, msgs []chat.Inbo
 		}
 	}
 
+	links := b.readLinks(ctx, log, msgs)
 	prompt := func(oldest string, fresh bool) string {
 		tc, err := b.readThread(ctx, key, oldest, fresh, msgs)
 		if err != nil {
@@ -85,7 +86,7 @@ func (b *Bot) runTurn(ctx context.Context, key store.ThreadKey, msgs []chat.Inbo
 				notes = append(notes, noticeNoContext)
 			}
 		}
-		return b.formatMessages(ctx, tc, msgs)
+		return b.formatMessages(ctx, tc, links, msgs)
 	}
 	var text string
 	if active {

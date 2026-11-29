@@ -2,7 +2,8 @@
 // a Managed Agents session for that Slack thread, and later mentions in the
 // thread continue it. Messages without a mention are never answered; the
 // ones posted since the session's last turn go to the agent as context with
-// the next mention. The reply is posted at once and edited as the agent
+// the next mention, along with the messages the mention links to, when its
+// poster may read them. The reply is posted at once and edited as the agent
 // writes.
 //
 // It depends only on agent.Client, chat.Client and a small Store interface,

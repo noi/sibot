@@ -10,6 +10,9 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   // One bundle is fine for an admin SPA embedded in the Go binary.
   build: { chunkSizeWarningLimit: 1500 },
+  // `npm run dev` against a running `sibot run`. The proxy keeps the Host
+  // header (localhost), which sibot requires to be loopback.
+  server: { proxy: { '/api': 'http://127.0.0.1:8484' } },
   resolve: {
     alias: { '@': path.resolve(import.meta.dirname, './src') },
   },

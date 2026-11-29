@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"time"
@@ -45,9 +46,22 @@ func (s *Server) routes() {
 	m.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusNotFound, errorBody{"no such API endpoint"})
 	})
+	// Method-less, as "/api/" is: a "GET /" pattern would conflict with it.
+	ui := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = io.WriteString(w, "This sibot was built without the admin UI. Build it with `npm ci && npm run build` in web/, then build sibot again. The API is at /api/.\n")
+	}))
 	if s.cfg.UI != nil {
-		m.Handle("GET /", http.FileServerFS(s.cfg.UI))
+		ui = http.FileServerFS(s.cfg.UI)
 	}
+	m.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		ui.ServeHTTP(w, r)
+	})
 }
 
 type defaultsJSON struct {

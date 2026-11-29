@@ -31,6 +31,7 @@ The depguard rules in `.golangci.yml` enforce the import restrictions, including
 ## Running sibot
 
 ```sh
+(cd web && npm ci && npm run build)                         # the admin UI, embedded by go build
 go run ./cmd/sibot keygen -o ~/.config/sibot/master.key   # once; see Master key
 export ANTHROPIC_API_KEY=sk-ant-... SIBOT_MASTER_KEY_FILE=~/.config/sibot/master.key
 go run ./cmd/sibot run          # admin UI on http://127.0.0.1:8484
@@ -137,4 +138,7 @@ The bot answers only mentions in channels, in a thread too, and doesn't answer D
 ```sh
 go test ./...
 golangci-lint run
+(cd web && npm run typecheck && npm run lint && npm run build)
 ```
+
+For UI work, run `sibot run` and `npm run dev` in `web/`; Vite proxies `/api` to it.

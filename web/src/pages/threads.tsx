@@ -5,7 +5,7 @@ import { ThreadsTable } from "@/components/app/threads-table"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useI18n } from "@/i18n"
-import { useDB } from "@/mock/store"
+import { useDB } from "@/api/store"
 
 export function ThreadsPage() {
   const db = useDB()

@@ -45,9 +45,6 @@ export const pages: Record<string, string> = {
   "Create bot": "ボットを作成",
   "The environment starts with limited networking and no hosts; the memory store starts off. Change both on the bot's page later.":
     "環境はネットワーク制限ありでホストなし、メモリストアはオフの状態で始まります。どちらも後でボットのページから変更できます。",
-  "Start from": "元にするテンプレート",
-  "Templates come from agents/*.md imported in Settings.":
-    "テンプレートは設定でインポートした agents/*.md から読み込まれます。",
 
   // bot-detail
   "Bot not found": "ボットが見つかりません",
@@ -101,7 +98,6 @@ export const pages: Record<string, string> = {
   "Write-only. Saving replaces the stored token and reconnects the bot.":
     "書き込み専用です。保存すると保存済みのトークンを置き換え、ボットを再接続します。",
   "Tokens saved": "トークンを保存しました",
-  "auth.test ok (mock)": "auth.test ok（モック）",
   "Slack app manifest": "Slack アプリのマニフェスト",
   "Use this to create or recreate the Slack app for this bot.":
     "このボットの Slack アプリを作成または再作成するときに使います。",

@@ -1,19 +1,17 @@
-import { mockResolver } from "@/lib/form"
-import { DownloadIcon, UploadIcon } from "lucide-react"
+import { schemaResolver } from "@/lib/form"
 import { Controller, useForm } from "react-hook-form"
-import { toast } from "sonner"
 import { z } from "zod"
 
 import { Field, Mono, PageHeader } from "@/components/app/common"
 import { GitHubAppsCard } from "@/components/app/github-apps-card"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { useI18n } from "@/i18n"
 import { validateIdleArchive } from "@/lib/sibot"
-import { MODELS } from "@/mock/data"
-import { actions, useDB } from "@/mock/store"
+import { actions, GITHUB, MODELS, perform, useDB } from "@/api/store"
+import type { GlobalSettings } from "@/api/types"
 
 const schema = z.object({
   threadIdleArchive: z.string().superRefine((s, ctx) => {
@@ -25,17 +23,24 @@ const schema = z.object({
 
 export function SettingsPage() {
   const db = useDB()
-  const { lang, t } = useI18n()
-  const form = useForm<z.infer<typeof schema>>({
-    resolver: mockResolver(schema),
-    defaultValues: { threadIdleArchive: db.settings.threadIdleArchive, defaultModel: db.settings.defaultModel },
-  })
-  const overriding = db.bots.filter((b) => b.threadIdleArchive !== null)
-
+  const { t } = useI18n()
   return (
     <>
       <PageHeader title={t("Settings")} description={t("Global defaults. Each bot can override them on its Settings tab.")} />
       <div className="flex max-w-3xl flex-col gap-6">
+        {db.loaded && <DefaultsCard key={JSON.stringify(db.settings)} settings={db.settings} />}
+        {GITHUB && <GitHubAppsCard />}
+      </div>
+    </>
+  )
+}
+
+function DefaultsCard({ settings }: { settings: GlobalSettings }) {
+  const db = useDB()
+  const { lang, t } = useI18n()
+  const form = useForm<z.infer<typeof schema>>({ resolver: schemaResolver(schema), defaultValues: settings })
+  const overriding = db.bots.filter((b) => b.threadIdleArchive !== null)
+  return (
         <Card>
           <CardHeader>
             <CardTitle>{t("Defaults")}</CardTitle>
@@ -43,11 +48,7 @@ export function SettingsPage() {
           <CardContent>
             <form
               className="flex flex-col gap-4"
-              onSubmit={form.handleSubmit((v) => {
-                actions.updateSettings(v)
-                form.reset(v)
-                toast.success(t("Defaults saved"))
-              })}
+              onSubmit={form.handleSubmit((v) => perform(() => actions.updateSettings(v), t("Defaults saved")))}
             >
               <Field
                 htmlFor="idle"
@@ -73,7 +74,7 @@ export function SettingsPage() {
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        {MODELS.map((m) => (
+                        {[...new Set([field.value, ...MODELS])].map((m) => (
                           <SelectItem key={m} value={m} className="font-mono">
                             {m}
                           </SelectItem>
@@ -104,48 +105,5 @@ export function SettingsPage() {
             </form>
           </CardContent>
         </Card>
-        <GitHubAppsCard />
-        <Card>
-          <CardHeader>
-            <CardTitle>{t("Templates")}</CardTitle>
-            <CardDescription>
-              {lang === "ja" ? (
-                <>
-                  新しいボットはテンプレート（<Mono>agents/*.md</Mono>{" "}
-                  ファイル。モデル、ツール、システムプロンプトを含む）から作成します。ファイルをインポートしてテンプレートを追加したり、各ボットのエージェントと環境を{" "}
-                  <Mono>agents/*.md</Mono> と <Mono>environments/*.yaml</Mono>{" "}
-                  としてエクスポートしてバックアップやレビューに使えます。
-                </>
-              ) : (
-                <>
-                  New bots start from a template: an <Mono>agents/*.md</Mono> file (model, tools and system prompt).
-                  Import files to add templates, or export each bot's agent and environment as{" "}
-                  <Mono>agents/*.md</Mono> and <Mono>environments/*.yaml</Mono> for backup or review.
-                </>
-              )}
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-4">
-            <ul className="flex flex-col gap-1 text-sm">
-              {db.templates.map((tpl) => (
-                <li key={tpl.name} className="flex flex-wrap items-center gap-2">
-                  <span className="font-medium">{tpl.name}</span>
-                  <Mono>{tpl.model}</Mono>
-                  <span className="text-muted-foreground text-xs">{tpl.description}</span>
-                </li>
-              ))}
-            </ul>
-            <div className="flex flex-wrap gap-2">
-            <Button variant="outline" onClick={() => toast.info(t("Import is not wired up in the mock"))}>
-              <UploadIcon /> {t("Import agents/*.md…")}
-            </Button>
-            <Button variant="outline" onClick={() => toast.info(t("Export is not wired up in the mock"))}>
-              <DownloadIcon /> {t("Export all bots (.zip)")}
-            </Button>
-            </div>
-          </CardContent>
-        </Card>
-      </div>
-    </>
   )
 }

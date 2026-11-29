@@ -1,7 +1,6 @@
 import { PlusIcon, TriangleAlertIcon, XIcon } from "lucide-react"
 import { useState } from "react"
 import { Controller, useForm, useWatch } from "react-hook-form"
-import { toast } from "sonner"
 
 import { AdminOnly, Field, Mono } from "@/components/app/common"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -12,10 +11,9 @@ import { Input } from "@/components/ui/input"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { Switch } from "@/components/ui/switch"
 import { useI18n } from "@/i18n"
-import { VALIDATE } from "@/lib/form"
 import { validateHost } from "@/lib/sibot"
-import { actions } from "@/mock/store"
-import type { Bot, Networking } from "@/mock/types"
+import { actions, perform } from "@/api/store"
+import type { Bot, BotEnvironment, Networking } from "@/api/types"
 
 function configJson(name: string, n: Networking) {
   return JSON.stringify(
@@ -64,7 +62,7 @@ function HostsEditor({ value, onChange }: { value: string[]; onChange: (v: strin
   const { t } = useI18n()
   function add() {
     const host = draft.trim()
-    const err = (VALIDATE ? validateHost(host) : null) ?? (value.includes(host) ? "Already in the list." : null)
+    const err = validateHost(host) ?? (value.includes(host) ? "Already in the list." : null)
     setError(err)
     if (err) return
     onChange([...value, host])
@@ -121,13 +119,12 @@ function HostsEditor({ value, onChange }: { value: string[]; onChange: (v: strin
   )
 }
 
-export function EnvironmentTab({ bot }: { bot: Bot }) {
-  const current = bot.environment.networking
+export function EnvironmentTab({ bot, env, current }: { bot: Bot; env: BotEnvironment; current: Networking }) {
   const form = useForm<Networking>({ defaultValues: current })
   const values = useWatch({ control: form.control }) as Networking
   const [pending, setPending] = useState<Networking | null>(null)
   const normalize = (n: Networking): Networking => ({ ...n, allowedHosts: n.type === "limited" ? n.allowedHosts : [] })
-  const diff = pending ? lineDiff(configJson(bot.environment.name, current), configJson(bot.environment.name, normalize(pending))) : []
+  const diff = pending ? lineDiff(configJson(env.name, current), configJson(env.name, normalize(pending))) : []
   const { lang, t } = useI18n()
   const hostsChanged = pending && JSON.stringify(normalize(pending).allowedHosts) !== JSON.stringify(current.allowedHosts)
 
@@ -140,12 +137,12 @@ export function EnvironmentTab({ bot }: { bot: Bot }) {
             <CardDescription>
               {lang === "ja" ? (
                 <>
-                  <Mono>{bot.environment.name}</Mono>{" "}
+                  <Mono>{env.name}</Mono>{" "}
                   のサンドボックスからの外向きアクセスです。ホストは web_fetch と web_search の接続先も制限します。変更は新しいセッションから適用されます。
                 </>
               ) : (
                 <>
-                  Outbound access from the sandbox of <Mono>{bot.environment.name}</Mono>. Hosts also bound web_fetch
+                  Outbound access from the sandbox of <Mono>{env.name}</Mono>. Hosts also bound web_fetch
                   and web_search. Changes apply to new sessions.
                 </>
               )}
@@ -252,12 +249,12 @@ export function EnvironmentTab({ bot }: { bot: Bot }) {
             <DialogDescription>
               {lang === "ja" ? (
                 <>
-                  Managed Agents API に <Mono>{bot.environment.name}</Mono> として送信されます。{bot.name}{" "}
+                  Managed Agents API に <Mono>{env.name}</Mono> として送信されます。{bot.name}{" "}
                   の新しいセッションから使われ、実行中のセッションは今のサンドボックスのまま続きます。
                 </>
               ) : (
                 <>
-                  Sent to the Managed Agents API for <Mono>{bot.environment.name}</Mono>. New sessions of {bot.name}{" "}
+                  Sent to the Managed Agents API for <Mono>{env.name}</Mono>. New sessions of {bot.name}{" "}
                   use it; running sessions keep their sandbox.
                 </>
               )}
@@ -289,12 +286,10 @@ export function EnvironmentTab({ bot }: { bot: Bot }) {
               {t("Cancel")}
             </Button>
             <Button
-              onClick={() => {
+              onClick={async () => {
                 if (!pending) return
-                actions.updateNetworking(bot.id, normalize(pending))
-                toast.success(t("Environment updated"))
-                form.reset(normalize(pending))
-                setPending(null)
+                const done = await perform(() => actions.updateNetworking(bot.id, normalize(pending)), t("Environment updated"))
+                if (done) setPending(null)
               }}
             >
               {t("Apply")}

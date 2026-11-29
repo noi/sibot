@@ -4,83 +4,97 @@ import { useState } from "react"
 import { EmptyState, Mono } from "@/components/app/common"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { useI18n } from "@/i18n"
-import { slackChannels, slackUsers } from "@/mock/data"
-import type { AllowedChannel, AllowedUser } from "@/mock/types"
+import type { AllowedChannel, AllowedUser } from "@/api/types"
 
-function Picker({
-  options,
-  placeholder,
+// Slack IDs: a channel is C… (G… for older private channels), a user U… or
+// W…, then uppercase letters and digits.
+const ID_RE = { channel: /^[CG][A-Z0-9]{2,31}$/, user: /^[UW][A-Z0-9]{2,31}$/ }
+
+// Entry takes an ID from Slack (a channel's or user's "Copy ID"), and a name
+// to show for it.
+function Entry({
+  kind,
+  taken,
   onAdd,
-  prefix,
 }: {
-  options: { id: string; name: string }[]
-  placeholder: string
+  kind: "channel" | "user"
+  taken: string[]
   onAdd: (o: { id: string; name: string }) => void
-  prefix: string
 }) {
-  const [sel, setSel] = useState("")
+  const [id, setId] = useState("")
+  const [name, setName] = useState("")
+  const [error, setError] = useState<string | null>(null)
   const { t } = useI18n()
+  function add() {
+    const v = id.trim()
+    const err = !ID_RE[kind].test(v)
+      ? kind === "channel"
+        ? t("A channel ID starts with C (or G) and has only uppercase letters and digits.")
+        : t("A user ID starts with U (or W) and has only uppercase letters and digits.")
+      : taken.includes(v)
+        ? t("Already in the list.")
+        : null
+    setError(err)
+    if (err) return
+    onAdd({ id: v, name: name.trim().replace(/^[#@]/, "") || v })
+    setId("")
+    setName("")
+  }
   return (
-    <div className="flex gap-2">
-      <Select value={sel} onValueChange={setSel}>
-        <SelectTrigger className="w-64">
-          <SelectValue placeholder={options.length ? placeholder : t("Nothing left to add")} />
-        </SelectTrigger>
-        <SelectContent>
-          {options.map((o) => (
-            <SelectItem key={o.id} value={o.id}>
-              {prefix}
-              {o.name} <span className="text-muted-foreground font-mono text-xs">{o.id}</span>
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-      <Button
-        type="button"
-        variant="outline"
-        disabled={!sel}
-        onClick={() => {
-          const o = options.find((x) => x.id === sel)
-          if (o) onAdd(o)
-          setSel("")
-        }}
-      >
-        <PlusIcon /> {t("Add")}
-      </Button>
+    <div className="flex flex-col gap-1">
+      <div className="flex flex-wrap gap-2">
+        <Input
+          value={id}
+          onChange={(e) => {
+            setId(e.target.value)
+            setError(null)
+          }}
+          placeholder={kind === "channel" ? "C0123456789" : "U0123456789"}
+          className="w-44 font-mono"
+          aria-label={kind === "channel" ? t("Channel ID") : t("User ID")}
+          aria-invalid={!!error}
+        />
+        <Input
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          placeholder={kind === "channel" ? t("name (optional)") : t("name (optional)")}
+          className="w-44"
+          aria-label={t("Name")}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault()
+              add()
+            }
+          }}
+        />
+        <Button type="button" variant="outline" disabled={!id.trim()} onClick={add}>
+          <PlusIcon /> {t("Add")}
+        </Button>
+      </div>
+      {error && <p className="text-destructive text-xs">{error}</p>}
     </div>
   )
 }
 
-export function ChannelsEditor({
-  teamId,
-  value,
-  onChange,
-}: {
-  teamId: string
-  value: AllowedChannel[]
-  onChange: (v: AllowedChannel[]) => void
-}) {
-  const options = (slackChannels[teamId] ?? []).filter((c) => !value.some((v) => v.id === c.id))
+export function ChannelsEditor({ value, onChange }: { value: AllowedChannel[]; onChange: (v: AllowedChannel[]) => void }) {
   const { lang, t } = useI18n()
   return (
     <div className="flex flex-col gap-4">
-      <Picker
-        options={options}
-        placeholder={t("Choose a channel")}
-        prefix="#"
-        onAdd={(c) => onChange([...value, { ...c, mode: "thread" }])}
-      />
+      <Entry kind="channel" taken={value.map((v) => v.id)} onAdd={(c) => onChange([...value, { ...c, mode: "thread" }])} />
       <p className="text-muted-foreground text-xs">
         {lang === "ja" ? (
           <>
-            Slack 側でもボットをチャンネルに招待してください（<Mono>/invite @bot</Mono>）。
+            チャンネル ID は Slack のチャンネル詳細の一番下にあります。Slack 側でもボットをチャンネルに招待してください（
+            <Mono>/invite @bot</Mono>）。
           </>
         ) : (
           <>
-            The bot must also be invited to the channel in Slack (<Mono>/invite @bot</Mono>).
+            The channel ID is at the bottom of the channel's details in Slack. The bot must also be invited to the
+            channel there (<Mono>/invite @bot</Mono>).
           </>
         )}
       </p>
@@ -142,20 +156,11 @@ export function ChannelsEditor({
   )
 }
 
-export function UsersEditor({
-  teamId,
-  value,
-  onChange,
-}: {
-  teamId: string
-  value: AllowedUser[]
-  onChange: (v: AllowedUser[]) => void
-}) {
-  const options = (slackUsers[teamId] ?? []).filter((u) => !value.some((v) => v.id === u.id))
+export function UsersEditor({ value, onChange }: { value: AllowedUser[]; onChange: (v: AllowedUser[]) => void }) {
   const { t } = useI18n()
   return (
     <div className="flex flex-col gap-4">
-      <Picker options={options} placeholder={t("Choose a user")} prefix="@" onAdd={(u) => onChange([...value, u])} />
+      <Entry kind="user" taken={value.map((v) => v.id)} onAdd={(u) => onChange([...value, u])} />
       {value.length === 0 ? (
         <EmptyState icon={<UsersIcon />} title={t("Everyone in the allowed channels")}>
           {t(

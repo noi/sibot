@@ -1,4 +1,4 @@
-import { mockResolver } from "@/lib/form"
+import { schemaResolver } from "@/lib/form"
 import { ExternalLinkIcon, PinIcon, TriangleAlertIcon } from "lucide-react"
 import { useState } from "react"
 import { useForm } from "react-hook-form"
@@ -17,42 +17,51 @@ import { Input } from "@/components/ui/input"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { useI18n } from "@/i18n"
 import { consoleAgentUrl, formatDate } from "@/lib/sibot"
-import { actions, latestVersion } from "@/mock/store"
-import type { AgentVersion, Bot } from "@/mock/types"
+import { actions, perform } from "@/api/store"
+import type { AgentVersion, Bot, BotAgent } from "@/api/types"
 
 const schema = agentFieldsSchema.extend({
-  summary: z.string().trim().min(1, "Say what changed; it shows in the version history."),
+  summary: z.string().trim().min(1, "Say what changed; it shows in the version history.").max(200),
 })
 
 type Values = z.infer<typeof schema>
 
 function fromVersion(v: AgentVersion): Values {
-  return { model: v.model, tools: v.tools, systemPrompt: v.systemPrompt, summary: "" }
+  return { model: v.model, tools: v.tools, systemPrompt: v.prompt, summary: "" }
 }
 
-export function AgentTab({ bot }: { bot: Bot }) {
-  const latest = latestVersion(bot)
-  const form = useForm<Values>({ resolver: mockResolver(schema), defaultValues: fromVersion(latest) })
+export function AgentTab({ bot, agent }: { bot: Bot; agent: BotAgent }) {
+  const latest = agent.versions[0]
+  const form = useForm<Values>({ resolver: schemaResolver(schema), defaultValues: fromVersion(latest) })
   const [viewing, setViewing] = useState<AgentVersion | null>(null)
-  const pinned = bot.agent.pinnedVersion
+  const pinned = agent.pinnedVersion
   const { lang, t } = useI18n()
 
   return (
     <div className="flex flex-col gap-6">
-      {bot.agent.changedOutside && (
+      {agent.fixedOutdated && !agent.changedOutside && (
+        <Alert>
+          <TriangleAlertIcon />
+          <AlertTitle>{t("sibot's fixed part is newer than v{version}'s", { version: latest.version })}</AlertTitle>
+          <AlertDescription>
+            {t("Saving makes a new version with the current fixed part. Until then, new sessions keep the old one.")}
+          </AlertDescription>
+        </Alert>
+      )}
+      {agent.changedOutside && (
         <Alert className="border-amber-500/50 text-amber-800 dark:text-amber-300 [&>svg]:text-amber-600">
           <TriangleAlertIcon />
           <AlertTitle>{t("v{version} was made outside sibot", { version: latest.version })}</AlertTitle>
           <AlertDescription className="text-amber-800/90 dark:text-amber-300/90">
             {lang === "ja" ? (
               <>
-                Console で <Mono className="text-inherit">{bot.agent.name}</Mono>{" "}
+                Console で <Mono className="text-inherit">{agent.name}</Mono>{" "}
                 が変更されました。フォームにはそのバージョンが表示されています。ここで保存すると、表示中の内容から v
                 {latest.version + 1} が作成されます。
               </>
             ) : (
               <>
-                Someone changed <Mono className="text-inherit">{bot.agent.name}</Mono> in the Console. The form shows
+                Someone changed <Mono className="text-inherit">{agent.name}</Mono> in the Console. The form shows
                 that version; saving here makes v{latest.version + 1} from what you see.
               </>
             )}
@@ -65,9 +74,9 @@ export function AgentTab({ bot }: { bot: Bot }) {
             {t("Agent")} <Badge variant="outline">v{latest.version}</Badge>
           </CardTitle>
           <CardDescription className="flex flex-wrap items-center gap-x-2">
-            <Mono>{bot.agent.name}</Mono>
+            <Mono>{agent.name}</Mono>
             <a
-              href={consoleAgentUrl(bot.agent.id)}
+              href={consoleAgentUrl(agent.id)}
               target="_blank"
               rel="noreferrer"
               className="inline-flex items-center gap-1 text-xs underline"
@@ -79,15 +88,21 @@ export function AgentTab({ bot }: { bot: Bot }) {
         <CardContent>
           <form
             className="flex flex-col gap-4"
-            onSubmit={form.handleSubmit((v) => {
-              const version = actions.saveAgentVersion(bot.id, v)
+            onSubmit={form.handleSubmit(async (v) => {
+              const version = await perform(() =>
+                actions.saveAgentVersion(
+                  bot.id,
+                  { model: v.model, tools: v.tools, prompt: v.systemPrompt, summary: v.summary },
+                  latest.version,
+                ),
+              )
+              if (version === undefined) return
               toast.success(t("Saved as v{version}", { version }), {
                 description:
                   pinned === null
                     ? t("New sessions use it.")
                     : t("New sessions stay on v{pinned} until you unpin.", { pinned }),
               })
-              form.reset({ ...v, summary: "" })
             })}
           >
             <AgentFields control={form.control} register={form.register} errors={form.formState.errors} />
@@ -136,10 +151,7 @@ export function AgentTab({ bot }: { bot: Bot }) {
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => {
-                  actions.setPinnedVersion(bot.id, null)
-                  toast.success(t("Following the latest version"))
-                }}
+                onClick={() => void perform(() => actions.setPinnedVersion(bot.id, null), t("Following the latest version"))}
               >
                 {t("Use latest (v{version})", { version: latest.version })}
               </Button>
@@ -156,7 +168,7 @@ export function AgentTab({ bot }: { bot: Bot }) {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {bot.agent.versions.map((v) => {
+                {agent.versions.map((v) => {
                   const inUse = pinned === null ? v.version === latest.version : v.version === pinned
                   return (
                     <TableRow key={v.version}>
@@ -168,7 +180,7 @@ export function AgentTab({ bot }: { bot: Bot }) {
                         </span>
                       </TableCell>
                       <TableCell className="align-top whitespace-normal">
-                        <div>{v.summary}</div>
+                        <div>{v.summary || (v.bySibot ? "" : t("Made outside sibot"))}</div>
                         <div className="text-muted-foreground text-xs">{formatDate(v.createdAt)}</div>
                       </TableCell>
                       <TableCell className="align-top">
@@ -183,10 +195,12 @@ export function AgentTab({ bot }: { bot: Bot }) {
                             <Button
                               variant="ghost"
                               size="xs"
-                              onClick={() => {
-                                actions.setPinnedVersion(bot.id, v.version)
-                                toast.success(t("Pinned to v{version}", { version: v.version }))
-                              }}
+                              onClick={() =>
+                                void perform(
+                                  () => actions.setPinnedVersion(bot.id, v.version),
+                                  t("Pinned to v{version}", { version: v.version }),
+                                )
+                              }
                             >
                               {t("Pin")}
                             </Button>

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/noi/sibot/internal/client/agent"
@@ -354,5 +355,31 @@ func TestDuration(t *testing.T) {
 		if got := formatDuration(d); got != want {
 			t.Errorf("formatDuration(%v) = %q, want %q", d, got, want)
 		}
+	}
+}
+
+func TestServesUI(t *testing.T) {
+	ui := fstest.MapFS{"index.html": {Data: []byte("<!doctype html><title>sibot</title>")}}
+	s := New(Config{UI: ui, Logger: slog.New(slog.DiscardHandler)})
+	for path, want := range map[string]string{"/": "<title>sibot</title>", "/api/nope": "no such API endpoint"} {
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, httptest.NewRequest("GET", "http://127.0.0.1"+path, nil))
+		if !strings.Contains(rec.Body.String(), want) {
+			t.Errorf("GET %s: %d %q, want %q", path, rec.Code, rec.Body.String(), want)
+		}
+	}
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest("POST", "http://127.0.0.1/", strings.NewReader("{}")))
+	if rec.Code != http.StatusForbidden && rec.Code != http.StatusMethodNotAllowed {
+		t.Errorf("POST /: %d", rec.Code)
+	}
+	if rec.Header().Get("Content-Security-Policy") == "" || rec.Header().Get("X-Frame-Options") != "DENY" {
+		t.Error("security headers missing")
+	}
+
+	rec = httptest.NewRecorder()
+	New(Config{Logger: slog.New(slog.DiscardHandler)}).ServeHTTP(rec, httptest.NewRequest("GET", "http://127.0.0.1/", nil))
+	if !strings.Contains(rec.Body.String(), "npm run build") {
+		t.Errorf("without a UI: %q", rec.Body.String())
 	}
 }

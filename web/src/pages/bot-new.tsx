@@ -1,7 +1,7 @@
-import { mockResolver } from "@/lib/form"
+import { schemaResolver } from "@/lib/form"
 import { CheckIcon, CircleCheckIcon } from "lucide-react"
 import { useState, type ReactNode } from "react"
-import { Controller, useForm } from "react-hook-form"
+import { useForm } from "react-hook-form"
 import { useNavigate } from "react-router"
 import { toast } from "sonner"
 import { z } from "zod"
@@ -15,13 +15,11 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
 import { cn } from "@/lib/utils"
 import { useI18n } from "@/i18n"
-import { workspaces } from "@/mock/data"
-import { actions, useDB } from "@/mock/store"
-import type { AllowedChannel, SlackWorkspace } from "@/mock/types"
+import { actions, perform, useDB, type Tokens } from "@/api/store"
+import type { AllowedChannel, AuthTest } from "@/api/types"
 
 const STEPS = ["Name", "Slack app", "Agent", "Channels"] as const
 
@@ -58,14 +56,15 @@ function Stepper({ step }: { step: number }) {
 }
 
 export function BotNewPage() {
-  const db = useDB()
   const navigate = useNavigate()
   const [step, setStep] = useState(0)
   const [meta, setMeta] = useState({ name: "", description: "" })
-  const [workspace, setWorkspace] = useState<SlackWorkspace | null>(null)
-  const [agent, setAgent] = useState<(AgentFieldValues & { template: string }) | null>(null)
+  // The tokens stay in this page until the bot is created; the server checks
+  // them again then.
+  const [slack, setSlack] = useState<{ tokens: Tokens; auth: AuthTest } | null>(null)
+  const [agent, setAgent] = useState<AgentFieldValues | null>(null)
   const [channels, setChannels] = useState<AllowedChannel[]>([])
-  const nameForm = useForm<z.infer<typeof nameSchema>>({ resolver: mockResolver(nameSchema), defaultValues: meta })
+  const nameForm = useForm<z.infer<typeof nameSchema>>({ resolver: schemaResolver(nameSchema), defaultValues: meta })
   const { lang, t } = useI18n()
 
   const back = step > 0 && (
@@ -74,13 +73,36 @@ export function BotNewPage() {
     </Button>
   )
 
-  function create() {
-    if (!agent || !workspace) return
-    const id = actions.createBot({ ...meta, workspace, ...agent, channels })
+  const [creating, setCreating] = useState(false)
+  async function create() {
+    if (!agent || !slack) return
+    setCreating(true)
+    const bot = await perform(() =>
+      actions.createBot({
+        ...meta,
+        model: agent.model,
+        tools: agent.tools,
+        prompt: agent.systemPrompt,
+        channels,
+        slack: slack.tokens,
+      }),
+    )
+    setCreating(false)
+    if (!bot) return
     toast.success(t("{name} created", { name: meta.name }), {
       description: t("sibot created its agent, environment and memory store. The bot starts stopped."),
     })
-    navigate(`/bots/${id}`)
+    navigate(`/bots/${bot.id}`)
+  }
+
+  async function verify(tokens: Tokens) {
+    const auth = await perform(() => actions.verifySlack(tokens))
+    if (!auth) return
+    if (!auth.ok) {
+      toast.error(auth.error ?? t("Slack rejected the tokens"))
+      return
+    }
+    setSlack({ tokens, auth })
   }
 
   return (
@@ -146,38 +168,34 @@ export function BotNewPage() {
             </div>
             <div className="flex min-w-0 flex-col gap-2">
               <h3 className="text-sm font-medium">{t("2. Paste the tokens")}</h3>
-              {workspace ? (
+              {slack ? (
                 <>
                   <Alert>
                     <CircleCheckIcon />
-                    <AlertTitle>auth.test ok</AlertTitle>
+                    <AlertTitle>{t("Tokens ok")}</AlertTitle>
                     <AlertDescription>
                       <DefinitionList
                         items={[
-                          [t("Workspace"), <span key="v">{workspace.name} <Mono>{workspace.teamId}</Mono></span>],
-                          [t("Bot user"), <span key="v">@{meta.name} <Mono>U09NEWBOT9</Mono></span>],
+                          [t("Workspace"), <span key="v">{slack.auth.team.name} <Mono>{slack.auth.team.teamId}</Mono></span>],
+                          [t("Bot user"), <span key="v">@{slack.auth.botUserName} <Mono>{slack.auth.botUserId}</Mono></span>],
+                          [t("App"), <Mono key="v">{slack.auth.appId}</Mono>],
                         ]}
                       />
                     </AlertDescription>
                   </Alert>
                   <div>
-                    <Button variant="ghost" size="sm" onClick={() => setWorkspace(null)}>
+                    <Button variant="ghost" size="sm" onClick={() => setSlack(null)}>
                       {t("Re-enter tokens")}
                     </Button>
                   </div>
                 </>
               ) : (
-                <TokenForm
-                  credentials={null}
-                  requireBoth
-                  submitLabel={t("Verify tokens")}
-                  onSave={() => setWorkspace(workspaces[0])}
-                />
+                <TokenForm credentials={null} requireBoth submitLabel={t("Verify tokens")} onSave={verify} />
               )}
             </div>
             <div className="flex justify-end gap-2 lg:col-span-2">
               {back}
-              <Button disabled={!workspace} onClick={() => setStep(2)}>
+              <Button disabled={!slack} onClick={() => setStep(2)}>
                 {t("Next")}
               </Button>
             </div>
@@ -188,7 +206,6 @@ export function BotNewPage() {
       {step === 2 && (
         <AgentStep
           initial={agent}
-          defaultModel={db.settings.defaultModel}
           back={back}
           onNext={(v) => {
             setAgent(v)
@@ -197,7 +214,7 @@ export function BotNewPage() {
         />
       )}
 
-      {step === 3 && workspace && (
+      {step === 3 && slack && (
         <Card>
           <CardHeader>
             <CardTitle>{t("Allowed channels")}</CardTitle>
@@ -206,10 +223,12 @@ export function BotNewPage() {
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-4">
-            <ChannelsEditor teamId={workspace.teamId} value={channels} onChange={setChannels} />
+            <ChannelsEditor value={channels} onChange={setChannels} />
             <div className="flex justify-end gap-2">
               {back}
-              <Button onClick={create}>{t("Create bot")}</Button>
+              <Button onClick={create} disabled={creating}>
+                {t("Create bot")}
+              </Button>
             </div>
           </CardContent>
         </Card>
@@ -218,30 +237,21 @@ export function BotNewPage() {
   )
 }
 
-const agentStepSchema = agentFieldsSchema.extend({ template: z.string() })
-
 function AgentStep({
   initial,
-  defaultModel,
   back,
   onNext,
 }: {
-  initial: z.infer<typeof agentStepSchema> | null
-  defaultModel: string
+  initial: AgentFieldValues | null
   back: ReactNode
-  onNext: (v: z.infer<typeof agentStepSchema>) => void
+  onNext: (v: AgentFieldValues) => void
 }) {
   const db = useDB()
   const { lang, t } = useI18n()
-  const first = db.templates[0]
-  const form = useForm<z.infer<typeof agentStepSchema>>({
-    resolver: mockResolver(agentStepSchema),
-    defaultValues: initial ?? {
-      template: first.name,
-      model: first.model || defaultModel,
-      tools: first.tools,
-      systemPrompt: first.systemPrompt,
-    },
+  const d = db.defaults
+  const form = useForm<AgentFieldValues>({
+    resolver: schemaResolver(agentFieldsSchema),
+    defaultValues: initial ?? { model: d?.model ?? db.settings.defaultModel, tools: d?.tools ?? [], systemPrompt: d?.prompt ?? "" },
   })
   return (
     <Card>
@@ -266,37 +276,6 @@ function AgentStep({
       </CardHeader>
       <CardContent>
         <form className="flex flex-col gap-4" onSubmit={form.handleSubmit(onNext)}>
-          <Field label={t("Start from")} hint={t("Templates come from agents/*.md imported in Settings.")}>
-            <Controller
-              control={form.control}
-              name="template"
-              render={({ field }) => (
-                <Select
-                  value={field.value}
-                  onValueChange={(name) => {
-                    const tpl = db.templates.find((x) => x.name === name)
-                    field.onChange(name)
-                    if (tpl) {
-                      form.setValue("model", tpl.model || defaultModel)
-                      form.setValue("tools", tpl.tools)
-                      form.setValue("systemPrompt", tpl.systemPrompt)
-                    }
-                  }}
-                >
-                  <SelectTrigger className="w-72">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {db.templates.map((tpl) => (
-                      <SelectItem key={tpl.name} value={tpl.name}>
-                        {tpl.name} <span className="text-muted-foreground">· {tpl.description}</span>
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              )}
-            />
-          </Field>
           <AgentFields control={form.control} register={form.register} errors={form.formState.errors} />
           <div className="flex justify-end gap-2">
             {back}

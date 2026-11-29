@@ -78,12 +78,10 @@ export const bot: Record<string, string> = {
   "Tells the agent what to keep in memory and how to use it.": "何を記憶し、どう使うかをエージェントに指示します。",
   Save: "保存",
   Memories: "記憶",
-  "Written by the agent during sessions. Read-only here.": "セッション中にエージェントが書き込みます。ここでは閲覧のみです。",
   "No memories yet": "記憶はまだありません",
   Path: "パス",
   Preview: "プレビュー",
   Updated: "更新",
-  "Updated {date}": "{date} に更新",
 
   // repositories-tab
   "A Slack message can get the agent to push to these repositories":

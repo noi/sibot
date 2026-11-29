@@ -22,7 +22,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { Separator } from "@/components/ui/separator"
 import {
   Sidebar,
   SidebarContent,
@@ -40,8 +39,7 @@ import {
   SidebarTrigger,
 } from "@/components/ui/sidebar"
 import { useI18n, type Lang } from "@/i18n"
-import { VALIDATE } from "@/lib/form"
-import { useDB } from "@/mock/store"
+import { useDB } from "@/api/store"
 
 const slackNav = [
   { to: "/bots", label: "Bots", icon: BotIcon },
@@ -129,12 +127,21 @@ function AppSidebar() {
         </SidebarGroup>
       </SidebarContent>
       <SidebarFooter>
-        <p className="text-muted-foreground px-2 text-xs group-data-[collapsible=icon]:hidden">
-          {t("Mock data · nothing is saved")}
-          {VALIDATE ? "" : ` · ${t("validation off")}`}
-        </p>
+        <ConnectionNote />
       </SidebarFooter>
     </Sidebar>
+  )
+}
+
+// Without a login the admin UI is reached on loopback only; say so, and say
+// when sibot can't be reached.
+function ConnectionNote() {
+  const db = useDB()
+  const { t } = useI18n()
+  return (
+    <p className="text-muted-foreground px-2 text-xs group-data-[collapsible=icon]:hidden">
+      {db.error ? <span className="text-destructive">{t("Can't reach sibot: {error}", { error: db.error })}</span> : t("No login yet · loopback only")}
+    </p>
   )
 }
 
@@ -205,17 +212,12 @@ function UserMenu() {
 }
 
 export function AppLayout() {
-  const { t } = useI18n()
   return (
     <SidebarProvider>
       <AppSidebar />
       <SidebarInset className="min-w-0">
         <header className="bg-background/80 sticky top-0 z-10 flex h-14 items-center gap-2 border-b px-4 backdrop-blur">
           <SidebarTrigger />
-          <Separator orientation="vertical" className="mx-1 h-4" />
-          <Badge variant="outline" className="font-normal">
-            {t("Mock")}
-          </Badge>
           <div className="ml-auto flex items-center gap-1">
             <LanguageMenu />
             <ThemeToggle />

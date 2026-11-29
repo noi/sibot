@@ -1,7 +1,6 @@
 import { ArchiveIcon, ExternalLinkIcon, MoreHorizontalIcon } from "lucide-react"
 import { useMemo, useState } from "react"
 import { Link } from "react-router"
-import { toast } from "sonner"
 
 import { Mono } from "@/components/app/common"
 import { DataTable } from "@/components/app/data-table"
@@ -26,9 +25,9 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { useI18n, type T } from "@/i18n"
-import { consoleSessionUrl, slackPermalink, timeAgo } from "@/lib/sibot"
-import { actions, useDB, type DB } from "@/mock/store"
-import type { Thread } from "@/mock/types"
+import { consoleSessionUrl, formatDate, slackPermalink, timeAgo } from "@/lib/sibot"
+import { actions, perform, useDB, type DB } from "@/api/store"
+import type { Thread } from "@/api/types"
 
 const h = columnHelper<Thread>()
 
@@ -70,17 +69,14 @@ function ThreadActions({ thread, domain }: { thread: Thread; domain: string }) {
             <AlertDialogTitle>{t("Archive this session?")}</AlertDialogTitle>
             <AlertDialogDescription>
               {lang === "ja"
-                ? `#${thread.channelName} の「${thread.title}」。Slack スレッドで次にメンションすると、前のセッションの作業を引き継がない新しいセッションが始まります。`
-                : `“${thread.title}” in #${thread.channelName}. The next mention in the Slack thread starts a new session without the earlier session's work.`}
+                ? `#${thread.channelName} のスレッド（${formatDate(threadTime(thread))} 開始）。Slack スレッドで次にメンションすると、前のセッションの作業を引き継がない新しいセッションが始まります。`
+                : `The thread in #${thread.channelName} started ${formatDate(threadTime(thread))}. The next mention in the Slack thread starts a new session without the earlier session's work.`}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t("Cancel")}</AlertDialogCancel>
             <AlertDialogAction
-              onClick={() => {
-                actions.archiveThread(thread.sessionId)
-                toast.success(t("Session archived"))
-              }}
+              onClick={() => void perform(() => actions.archiveThread(thread.sessionId), t("Session archived"))}
             >
               {t("Archive")}
             </AlertDialogAction>
@@ -91,16 +87,23 @@ function ThreadActions({ thread, domain }: { thread: Thread; domain: string }) {
   )
 }
 
+// A Slack ts is the message's Unix time in seconds.
+function threadTime(th: Thread) {
+  return new Date(Number(th.threadTs) * 1000).toISOString()
+}
+
 function columns(db: DB, showBot: boolean, t: T): Columns<Thread> {
   const bot = (id: string) => db.bots.find((b) => b.id === id)
   return [
-    h.accessor("title", {
+    h.accessor("threadTs", {
       header: t("Thread"),
       cell: (c) => {
         const th = c.row.original
         return (
           <div className="flex min-w-0 flex-col gap-0.5">
-            <span className="font-medium">{th.title}</span>
+            <span className="font-medium">
+              #{th.channelName} · {formatDate(threadTime(th))}
+            </span>
             <span className="text-muted-foreground text-xs">
               {showBot && (
                 <>
@@ -114,7 +117,7 @@ function columns(db: DB, showBot: boolean, t: T): Columns<Thread> {
                   ·{" "}
                 </>
               )}
-              #{th.channelName} · @{th.startedBy.name} · {t(th.turns === 1 ? "{n} turn" : "{n} turns", { n: th.turns })}
+              @{th.startedBy.name} · {t(th.turns === 1 ? "{n} turn" : "{n} turns", { n: th.turns })}
             </span>
             <Mono className="text-[11px]">{th.sessionId}</Mono>
           </div>
@@ -140,7 +143,7 @@ function columns(db: DB, showBot: boolean, t: T): Columns<Thread> {
       id: "actions",
       header: "",
       cell: (c) => (
-        <ThreadActions thread={c.row.original} domain={bot(c.row.original.botId)?.workspace.domain ?? "slack"} />
+        <ThreadActions thread={c.row.original} domain={bot(c.row.original.botId)?.workspace?.domain ?? "app"} />
       ),
     }),
   ]

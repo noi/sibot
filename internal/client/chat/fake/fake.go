@@ -1,5 +1,5 @@
 // Package fake is an in-memory chat.Client for tests.
-// Inject inbound messages with Deliver (a DM is one with IsDM set), add messages that don't mention the
+// Inject inbound messages with Deliver, add messages that don't mention the
 // bot with AddReply, set up channels other than the ones messages arrive in
 // with SetConversation, and inspect what was posted with Messages.
 package fake

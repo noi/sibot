@@ -3,9 +3,7 @@
 // thread continue it. Messages without a mention are never answered; the
 // ones posted since the session's last turn go to the agent as context with
 // the next mention, along with the messages the mention links to, when its
-// poster may read them. In a 1:1 DM no mention is needed: each top-level
-// message starts a thread the same way, and every message in it is a turn.
-// The reply is posted at once and edited as the agent writes.
+// poster may read them. The reply is posted at once and edited as the agent writes.
 //
 // It depends only on agent.Client, chat.Client and a small Store interface,
 // so its tests run on the in-memory fakes.
@@ -51,16 +49,6 @@ type Channel struct {
 	Session SessionSpec
 }
 
-type DM struct {
-	// Users are the only users whose DMs the bot answers; empty means no
-	// one.
-	Users []string
-	// Session is separate from the channels' so that a memory store given
-	// to channel sessions doesn't take in what is said in DMs, or the
-	// reverse, unless it is set here too.
-	Session SessionSpec
-}
-
 type SessionSpec struct {
 	Agent         agent.AgentRef
 	EnvironmentID string
@@ -79,12 +67,8 @@ type Config struct {
 
 	// Channels are the only channels the bot answers in, by channel ID.
 	Channels map[string]Channel
-	// AllowedUsers, when not empty, are the only users the bot answers in
-	// Channels. DMs are allowed by DM.Users alone.
+	// AllowedUsers, when not empty, are the only users the bot answers.
 	AllowedUsers []string
-	// DM is how the bot answers 1:1 direct messages. The zero value answers
-	// none.
-	DM DM
 	// IdleArchive is how long a thread stays quiet before its session is archived.
 	IdleArchive time.Duration
 	// SweepInterval is how often idle threads are archived and old event
@@ -105,8 +89,6 @@ type Bot struct {
 	store    Store
 	channels map[string]Channel
 	users    map[string]bool
-	dmUsers  map[string]bool
-	dm       Channel
 	idle     time.Duration
 	sweepInt time.Duration
 	limiter  *limiter
@@ -143,21 +125,12 @@ func New(cfg Config) (*Bot, error) {
 	for _, u := range cfg.AllowedUsers {
 		users[u] = true
 	}
-	dmUsers := make(map[string]bool, len(cfg.DM.Users))
-	for _, u := range cfg.DM.Users {
-		dmUsers[u] = true
-	}
-	if len(dmUsers) > 0 && (cfg.DM.Session.Agent.ID == "" || cfg.DM.Session.EnvironmentID == "") {
-		return nil, errors.New("bot: DM: session agent and environment are required")
-	}
 	b := &Bot{
 		agent:    cfg.Agent,
 		chat:     cfg.Chat,
 		store:    cfg.Store,
 		channels: channels,
 		users:    users,
-		dmUsers:  dmUsers,
-		dm:       Channel{Mode: ModeThread, Session: cfg.DM.Session},
 		idle:     cfg.IdleArchive,
 		sweepInt: cfg.SweepInterval,
 		limiter:  &limiter{interval: cfg.UpdateInterval},
@@ -214,13 +187,6 @@ func (b *Bot) handle(ctx context.Context, m chat.Inbound) {
 }
 
 func (b *Bot) allowed(ctx context.Context, log *slog.Logger, m chat.Inbound) bool {
-	if m.IsDM {
-		if !b.dmUsers[m.UserID] {
-			log.InfoContext(ctx, "bot: ignoring DM from a user not in dm.allowed_users")
-			return false
-		}
-		return true
-	}
 	if _, ok := b.channels[m.ChannelID]; !ok {
 		log.InfoContext(ctx, "bot: ignoring message in a channel not in allowed_channels")
 		return false
@@ -230,16 +196,6 @@ func (b *Bot) allowed(ctx context.Context, log *slog.Logger, m chat.Inbound) boo
 		return false
 	}
 	return true
-}
-
-// channel is what the thread's sessions are held by. A DM never uses
-// Channels, even if its ID is listed there, so listing one can't turn DMs on.
-func (b *Bot) channel(channelID string, dm bool) (Channel, bool) {
-	if dm {
-		return b.dm, true
-	}
-	ch, ok := b.channels[channelID]
-	return ch, ok
 }
 
 // enqueue adds m to the thread's queue and reports whether the caller is now

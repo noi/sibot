@@ -44,6 +44,8 @@ type Client struct {
 	turns          []Turn
 	interrupts     []agent.SessionID
 	inputs         map[agent.SessionID]agent.CreateSessionInput
+	resources      map[agent.SessionID][]agent.SessionResource
+	tokens         map[string]string            // by resource ID
 	environments   map[string]agent.Environment // live ones, by name
 	envDefs        map[string]agent.EnvironmentDef
 	archivedEnvs   map[string]bool
@@ -64,6 +66,8 @@ func New() *Client {
 		sessions:       map[agent.SessionID]agent.Session{},
 		events:         map[agent.SessionID][]agent.Event{},
 		inputs:         map[agent.SessionID]agent.CreateSessionInput{},
+		resources:      map[agent.SessionID][]agent.SessionResource{},
+		tokens:         map[string]string{},
 		environments:   map[string]agent.Environment{},
 		envDefs:        map[string]agent.EnvironmentDef{},
 		archivedEnvs:   map[string]bool{},
@@ -96,7 +100,49 @@ func (c *Client) CreateSession(_ context.Context, in agent.CreateSessionInput) (
 	}
 	c.sessions[s.ID] = s
 	c.inputs[s.ID] = in
+	if in.MemoryStoreID != "" {
+		c.resources[s.ID] = append(c.resources[s.ID], agent.SessionResource{ID: c.nextID("sesrsc"), Type: "memory_store"})
+	}
+	for _, r := range in.Repositories {
+		id := c.nextID("sesrsc")
+		c.resources[s.ID] = append(c.resources[s.ID], agent.SessionResource{ID: id, Type: "github_repository", URL: r.URL})
+		c.tokens[id] = r.Token
+	}
 	return s, nil
+}
+
+func (c *Client) ListSessionResources(_ context.Context, id agent.SessionID) ([]agent.SessionResource, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, ok := c.sessions[id]; !ok {
+		return nil, fmt.Errorf("session %s: %w", id, agent.ErrNotFound)
+	}
+	return append([]agent.SessionResource(nil), c.resources[id]...), nil
+}
+
+func (c *Client) UpdateResourceToken(_ context.Context, id agent.SessionID, resourceID, token string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, r := range c.resources[id] {
+		if r.ID == resourceID && r.Type == "github_repository" {
+			c.tokens[resourceID] = token
+			return nil
+		}
+	}
+	return fmt.Errorf("resource %s of session %s: %w", resourceID, id, agent.ErrNotFound)
+}
+
+// RepoTokens are the current tokens of the session's repositories, by URL.
+func (c *Client) RepoTokens(id agent.SessionID) map[string]string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := map[string]string{}
+	for _, r := range c.resources[id] {
+		if r.Type == "github_repository" {
+			out[r.URL] = c.tokens[r.ID]
+		}
+	}
+	return out
 }
 
 // SessionInput is what the session was created with.

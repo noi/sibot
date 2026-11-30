@@ -23,6 +23,10 @@ internal/client/agent/  Managed Agents interface and types (no SDK import)
 internal/client/chat/   chat interface and types
   slack/                implementation; the only place allowed to import slack-go/slack
   fake/
+internal/client/repo/   code host interface (GitHub Apps, installation tokens)
+  github/               implementation, net/http and a hand-signed JWT
+  fake/
+internal/repos/         GitHub Apps and the repositories each bot mounts; mints and renews their tokens
 web/                    the admin UI (React)
 ```
 
@@ -61,6 +65,8 @@ JSON over HTTP under `/api/` (`internal/admin`), used by the admin UI. Changes m
 | `PUT /api/bots/{id}/environment/networking`, `PUT …/memory` | network settings; memory on/off, access and instructions |
 | `GET /api/threads`, `POST /api/threads/{session}/archive` | sessions by thread, newest first (`?botId=`, `?limit=`); end one |
 | `GET`, `PUT /api/settings`; `GET /api/defaults`; `POST /api/slack/verify` | global defaults; what a new bot starts with; check tokens without saving |
+| `GET`, `POST /api/github/apps`; `GET`, `DELETE …/{appId}`; `PUT …/{appId}/key` | GitHub Apps with their installations as GitHub reports them; a key is checked with GitHub before it is saved |
+| `PUT /api/bots/{id}/repositories` | the App and repositories a bot mounts, checked against the App's installations |
 
 Changing networking, deleting a memory store and the GitHub App keys will be admin-only once there are roles (`admin.AdminOnly`).
 
@@ -80,6 +86,18 @@ If making a resource fails partway, the bot is kept and the admin UI offers to f
 A bot's system prompt is its own part, edited in the admin UI, followed by sibot's fixed part (`internal/manage/prompts/fixed-v*.md`): how Slack messages arrive (the `<slack_message>` and `<slack_link>` tags, what is context and what is data), the rules against prompt injection, and Slack's formatting. The fixed part is shown read-only, so editing a bot can't remove those rules. When sibot ships a new fixed part, bots don't change on their own: the admin UI says the fixed part is newer, and the next save brings it in.
 
 Each save makes a new agent version, made from the version the edit started from: if the agent changed meanwhile (another save, or an edit in the Console), the save fails instead of overwriting it. sibot remembers the versions it made, so one made in the Console is shown as such, as is one whose prompt no longer ends with a fixed part. A bot can pin a version or follow the latest.
+
+### GitHub repositories
+
+A bot can mount GitHub repositories in its sessions (`github_repository` resources) through a GitHub App, registered in the settings with its App ID and private key (sealed in the database like the Slack tokens; changing Apps will be admin-only). Each bot uses at most one App, so what a bot can reach is bounded by where that App is installed: register one App per group of bots that may see the same repositories.
+
+- A repository can be bound only if the App is installed on it, and `write` only where the installation may write contents. These are checked with GitHub when the bot is saved.
+- Every new session gets one token per repository, limited to that repository and to `contents: read` or `write` (plus `metadata: read`). Before each later turn, and every 45 minutes during a long one, sibot mints new ones and puts them on the running session (`sessions.resources.update`); GitHub's installation tokens last an hour. A repository removed from the bot gets no new token, so a running session loses it within the hour.
+- The token never enters the sandbox: an Anthropic-side proxy adds it to git and GitHub API requests for the repository, so the environment needs no allowed host for it. Pull requests need GitHub's MCP server as well, which sibot doesn't set up.
+- Repositories are mounted when a session starts; changing a bot's repositories affects new sessions. If the tokens can't be minted (GitHub is down, the App was uninstalled), no session is started, rather than one without its repositories.
+- For GitHub Enterprise Server, set `SIBOT_GITHUB_API_URL` (e.g. `https://github.example.com/api/v3`).
+
+The App needs no webhook or callback URL; it needs the repository permissions **Contents** (read, or read and write) and **Metadata** (read), and nothing else.
 
 ### Deleting a bot
 

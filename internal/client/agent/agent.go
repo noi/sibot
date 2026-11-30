@@ -34,6 +34,32 @@ type Client interface {
 	RunTurn(ctx context.Context, id SessionID, msg UserMessage) (<-chan Event, error)
 	Interrupt(ctx context.Context, id SessionID) error
 	ListEvents(ctx context.Context, id SessionID, cursor string) (Page[Event], error)
+	// ListSessionResources returns what is mounted in the session.
+	ListSessionResources(ctx context.Context, id SessionID) ([]SessionResource, error)
+	// UpdateResourceToken replaces a repository resource's token on a
+	// running session; that is all that can change once it is mounted.
+	UpdateResourceToken(ctx context.Context, id SessionID, resourceID, token string) error
+}
+
+// RepoResource is a GitHub repository to clone into a new session. Its
+// token never enters the sandbox: a proxy on the API's side adds it to git
+// and GitHub API requests for the repository.
+type RepoResource struct {
+	// URL is https://github.com/owner/name.
+	URL   string
+	Token string
+	// MountPath is empty for /workspace/<name>.
+	MountPath string
+	// Branch or Commit, or neither for the default branch.
+	Branch, Commit string
+}
+
+type SessionResource struct {
+	ID string
+	// Type is "github_repository", "file" or "memory_store".
+	Type string
+	// URL is set for a repository.
+	URL string
 }
 
 type CreateSessionInput struct {
@@ -45,6 +71,7 @@ type CreateSessionInput struct {
 	// MemoryInstructions tell the agent how to use the store in this
 	// session, on top of the store's name and description.
 	MemoryInstructions string
+	Repositories       []RepoResource
 	Metadata           map[string]string
 	Title              string
 }

@@ -17,12 +17,16 @@ import (
 	"time"
 
 	"github.com/noi/sibot/internal/admin"
+	"github.com/noi/sibot/internal/bot"
 	"github.com/noi/sibot/internal/client/agent"
 	"github.com/noi/sibot/internal/client/agent/claude"
 	"github.com/noi/sibot/internal/client/chat"
 	"github.com/noi/sibot/internal/client/chat/slack"
+	"github.com/noi/sibot/internal/client/repo"
+	"github.com/noi/sibot/internal/client/repo/github"
 	"github.com/noi/sibot/internal/fleet"
 	"github.com/noi/sibot/internal/manage"
+	"github.com/noi/sibot/internal/repos"
 	"github.com/noi/sibot/internal/secret"
 	"github.com/noi/sibot/internal/store"
 	"github.com/noi/sibot/web"
@@ -41,6 +45,8 @@ run flags (each also read from the environment variable shown):
 
 environment:
   ANTHROPIC_API_KEY      required by run
+  SIBOT_GITHUB_API_URL   GitHub's API (default https://api.github.com; for
+                         GitHub Enterprise Server, https://host/api/v3)
   SIBOT_MASTER_KEY_FILE  required by run (or SIBOT_MASTER_KEY): the key that
                          seals the Slack tokens in the database; see keygen
 `
@@ -129,7 +135,8 @@ func runCmd(ctx context.Context, args []string, getenv func(string) string) erro
 		return err
 	}
 	cl := claude.New(claude.Config{APIKey: getenv("ANTHROPIC_API_KEY")})
-	return serve(ctx, deps{store: st, api: cl, agent: cl, newChat: slackClient(log), listener: ln, log: log})
+	gh := github.New(github.Config{BaseURL: getenv("SIBOT_GITHUB_API_URL")})
+	return serve(ctx, deps{store: st, api: cl, agent: cl, github: gh, newChat: slackClient(log), listener: ln, log: log})
 }
 
 func slackClient(log *slog.Logger) func(store.SlackTokens) (chat.Client, error) {
@@ -142,6 +149,7 @@ type deps struct {
 	store    *store.Store
 	api      agent.Resources
 	agent    agent.Client
+	github   repo.Client
 	newChat  func(store.SlackTokens) (chat.Client, error)
 	listener net.Listener
 	log      *slog.Logger
@@ -152,7 +160,11 @@ type deps struct {
 // serve runs the bots and the admin server until ctx is done.
 func serve(ctx context.Context, d deps) error {
 	mg := manage.New(d.store, d.api, d.agent, d.log)
-	fcfg := fleet.Config{Store: d.store, Agent: d.agent, NewChat: d.newChat, Sessions: mg.SessionSpec, Logger: d.log}
+	rp := repos.New(d.store, d.github, d.agent, d.log)
+	fcfg := fleet.Config{
+		Store: d.store, Agent: d.agent, NewChat: d.newChat, Sessions: mg.SessionSpec, Logger: d.log,
+		Repos: func(id string) bot.Repos { return rp.ForBot(id) },
+	}
 	if d.fleet != nil {
 		d.fleet(&fcfg)
 	}
@@ -167,7 +179,7 @@ func serve(ctx context.Context, d deps) error {
 	}
 	srv := &http.Server{
 		Handler: admin.New(admin.Config{
-			Store: d.store, Manage: mg, Fleet: fl, Agent: d.agent, NewChat: d.newChat, UI: ui, Logger: d.log,
+			Store: d.store, Manage: mg, Repos: rp, Fleet: fl, Agent: d.agent, NewChat: d.newChat, UI: ui, Logger: d.log,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       time.Minute,

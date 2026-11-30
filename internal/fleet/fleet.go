@@ -46,7 +46,10 @@ type Config struct {
 	Agent    agent.Client
 	NewChat  func(store.SlackTokens) (chat.Client, error)
 	Sessions Sessions
-	Logger   *slog.Logger
+	// Repos mounts a bot's GitHub repositories; nil, or a nil result,
+	// mounts none.
+	Repos  func(botID string) bot.Repos
+	Logger *slog.Logger
 	// A bot whose connection fails is restarted after a delay that doubles
 	// from MinBackoff up to MaxBackoff.
 	MinBackoff, MaxBackoff time.Duration
@@ -285,6 +288,9 @@ func (f *Fleet) runOnce(ctx context.Context, id string, r *runner) error {
 		AllowedUsers: set.AllowedUsers,
 		IdleArchive:  set.IdleArchive,
 		Logger:       f.log.With("bot", id),
+	}
+	if f.cfg.Repos != nil {
+		cfg.Repos = f.cfg.Repos(id)
 	}
 	if f.cfg.Bot != nil {
 		f.cfg.Bot(&cfg)

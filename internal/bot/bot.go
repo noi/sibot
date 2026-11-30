@@ -51,6 +51,16 @@ type Channel struct {
 	Session SessionSpec
 }
 
+// Repos mounts a bot's GitHub repositories in its sessions and keeps their
+// tokens fresh.
+type Repos interface {
+	// SessionResources are the repositories for a new session, with fresh
+	// tokens.
+	SessionResources(ctx context.Context) ([]agent.RepoResource, error)
+	// Refresh renews the running session's repository tokens.
+	Refresh(ctx context.Context, id agent.SessionID) error
+}
+
 type SessionSpec struct {
 	Agent              agent.AgentRef
 	EnvironmentID      string
@@ -73,6 +83,11 @@ type Config struct {
 	Channels map[string]Channel
 	// AllowedUsers, when not empty, are the only users the bot answers.
 	AllowedUsers []string
+	// Repos is nil for a bot without repositories.
+	Repos Repos
+	// RepoRefresh is how often a running turn renews its repository
+	// tokens. Defaults to 45 minutes.
+	RepoRefresh time.Duration
 	// IdleArchive is how long a thread stays quiet before its session is archived.
 	IdleArchive time.Duration
 	// SweepInterval is how often idle threads are archived and old event
@@ -88,13 +103,15 @@ type Config struct {
 }
 
 type Bot struct {
-	agent    agent.Client
-	chat     chat.Client
-	store    Store
-	settings atomic.Pointer[settings]
-	sweepInt time.Duration
-	limiter  *limiter
-	log      *slog.Logger
+	agent       agent.Client
+	chat        chat.Client
+	store       Store
+	settings    atomic.Pointer[settings]
+	repos       Repos
+	repoRefresh time.Duration
+	sweepInt    time.Duration
+	limiter     *limiter
+	log         *slog.Logger
 
 	mu sync.Mutex
 	// threads holds the threads someone is working on: a running turn or
@@ -111,19 +128,24 @@ func New(cfg Config) (*Bot, error) {
 		return nil, errors.New("bot: Agent, Chat and Store are required")
 	}
 	b := &Bot{
-		agent:    cfg.Agent,
-		chat:     cfg.Chat,
-		store:    cfg.Store,
-		sweepInt: cfg.SweepInterval,
-		limiter:  &limiter{interval: cfg.UpdateInterval},
-		log:      cfg.Logger,
-		threads:  map[store.ThreadKey]*threadQueue{},
+		agent:       cfg.Agent,
+		chat:        cfg.Chat,
+		store:       cfg.Store,
+		repos:       cfg.Repos,
+		repoRefresh: cfg.RepoRefresh,
+		sweepInt:    cfg.SweepInterval,
+		limiter:     &limiter{interval: cfg.UpdateInterval},
+		log:         cfg.Logger,
+		threads:     map[store.ThreadKey]*threadQueue{},
 	}
 	if err := b.Reconfigure(Settings{Channels: cfg.Channels, AllowedUsers: cfg.AllowedUsers, IdleArchive: cfg.IdleArchive}); err != nil {
 		return nil, err
 	}
 	if b.sweepInt <= 0 {
 		b.sweepInt = DefaultSweepInterval
+	}
+	if b.repoRefresh <= 0 {
+		b.repoRefresh = repoTokenRefresh
 	}
 	if b.limiter.interval <= 0 {
 		b.limiter.interval = DefaultUpdateInterval

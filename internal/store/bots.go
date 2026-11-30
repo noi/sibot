@@ -56,6 +56,9 @@ type Bot struct {
 	PinnedVersion int
 	// Memory is saved with SetMemory.
 	Memory MemorySettings
+	// GitHubAppID is the App the bot's repositories come through, 0 for
+	// none. Saved with SetRepositories.
+	GitHubAppID int64
 
 	// Set by the store.
 	CreatedAt, UpdatedAt time.Time
@@ -179,7 +182,8 @@ func (s *Store) ListAgentVersions(ctx context.Context, botID string) (map[int]Ag
 func (s *Store) GetBot(ctx context.Context, id string) (Bot, error) {
 	b, err := scanBot(s.db.QueryRowContext(ctx, `
 SELECT id, name, description, enabled, thread_idle_archive, created_at, updated_at,
-	agent_id, environment_id, memory_store_id, pinned_version, memory_enabled, memory_access, memory_instructions
+	agent_id, environment_id, memory_store_id, pinned_version, memory_enabled, memory_access, memory_instructions,
+	github_app_id
 FROM bots WHERE id = ? AND deleted_at IS NULL`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Bot{}, fmt.Errorf("store: get bot %s: %w", id, ErrNotFound)
@@ -194,7 +198,8 @@ FROM bots WHERE id = ? AND deleted_at IS NULL`, id))
 func (s *Store) ListBots(ctx context.Context) ([]Bot, error) {
 	rows, err := s.db.QueryContext(ctx, `
 SELECT id, name, description, enabled, thread_idle_archive, created_at, updated_at,
-	agent_id, environment_id, memory_store_id, pinned_version, memory_enabled, memory_access, memory_instructions
+	agent_id, environment_id, memory_store_id, pinned_version, memory_enabled, memory_access, memory_instructions,
+	github_app_id
 FROM bots WHERE deleted_at IS NULL ORDER BY created_at, id`)
 	if err != nil {
 		return nil, fmt.Errorf("store: list bots: %w", err)
@@ -239,7 +244,10 @@ func (s *Store) DeleteBot(ctx context.Context, id string) error {
 		if err := expectOne(res, err, "mark deleted"); err != nil {
 			return err
 		}
-		for _, table := range []string{"bot_slack", "bot_channels", "bot_users"} {
+		if _, err := tx.ExecContext(ctx, `UPDATE bots SET github_app_id = NULL WHERE id = ?`, id); err != nil {
+			return err
+		}
+		for _, table := range []string{"bot_slack", "bot_channels", "bot_users", "bot_repositories"} {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE bot_id = ?`, id); err != nil {
 				return err
 			}
@@ -251,14 +259,16 @@ func (s *Store) DeleteBot(ctx context.Context, id string) error {
 func scanBot(r scanner) (Bot, error) {
 	var (
 		b                Bot
-		idle, pinned     sql.NullInt64
+		idle, pinned, gh sql.NullInt64
 		created, updated int64
 	)
 	if err := r.Scan(&b.ID, &b.Name, &b.Description, &b.Enabled, &idle, &created, &updated,
-		&b.AgentID, &b.EnvironmentID, &b.MemoryStoreID, &pinned, &b.Memory.Enabled, &b.Memory.Access, &b.Memory.Instructions); err != nil {
+		&b.AgentID, &b.EnvironmentID, &b.MemoryStoreID, &pinned, &b.Memory.Enabled, &b.Memory.Access, &b.Memory.Instructions,
+		&gh); err != nil {
 		return Bot{}, err
 	}
 	b.PinnedVersion = int(pinned.Int64)
+	b.GitHubAppID = gh.Int64
 	if idle.Valid {
 		b.ThreadIdleArchive = time.Duration(idle.Int64) * time.Millisecond
 	}

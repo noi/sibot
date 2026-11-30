@@ -179,7 +179,12 @@ export const shared: Record<string, string> = {
   "Made outside sibot": "sibot の外で作成",
   "This bot's part. sibot adds its fixed part after it; see below.":
     "このボット固有の部分です。sibot が後ろに固定部分を付けます（下を参照）。",
-  "sibot's fixed part (v{version}, read-only)": "sibot の固定部分（v{version}、読み取り専用）",
+  "sibot's fixed part (v{version}, {language}, read-only)": "sibot の固定部分（v{version}、{language}、読み取り専用）",
+  "v{version} has sibot's fixed part in {language}, not in the bot's language":
+    "v{version} の sibot の固定部分の言語（{language}）が、ボットの言語と異なります",
+  "Prompt language": "プロンプトの言語",
+  "The language of sibot's fixed part, and of the prompt a new bot starts with. It belongs to the bot: it doesn't follow the language of whoever edits it.":
+    "sibot の固定部分と、新しいボットの最初のプロンプトの言語です。ボットごとの設定で、編集する人の言語には左右されません。",
   "sibot's fixed part is newer than v{version}'s": "sibot の固定部分が v{version} のものより新しくなっています",
   "Saving makes a new version with the current fixed part. Until then, new sessions keep the old one.":
     "保存すると、今の固定部分で新しいバージョンが作られます。それまでは新しいセッションも古い固定部分のままです。",

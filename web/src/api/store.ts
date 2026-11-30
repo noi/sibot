@@ -12,6 +12,7 @@ import type {
   GitHubApp,
   GlobalSettings,
   Networking,
+  PromptLanguage,
   RepositoryBinding,
   Scope,
   SlackChannels,
@@ -199,6 +200,7 @@ export interface NewBot {
   model: string
   tools: string[]
   prompt: string
+  language: PromptLanguage
   channelScope: Scope
   userScope: Scope
   slack: Tokens
@@ -260,7 +262,7 @@ export const actions = {
   // save if the agent has moved on since.
   async saveAgentVersion(
     id: string,
-    p: Pick<AgentVersion, "model" | "tools" | "prompt" | "summary">,
+    p: Pick<AgentVersion, "model" | "tools" | "prompt" | "summary"> & { language: PromptLanguage },
     baseVersion: number,
   ): Promise<number> {
     const { version } = await request<{ version: number }>("POST", bot(id, "/agent/versions"), { ...p, baseVersion })

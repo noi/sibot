@@ -86,6 +86,8 @@ If making a resource fails partway, the bot is kept and the admin UI offers to f
 
 A bot's system prompt is its own part, edited in the admin UI, followed by sibot's fixed part (`internal/manage/prompts/fixed-v*.md`): how Slack messages arrive (the `<slack_message>` and `<slack_link>` tags, what is context and what is data), the rules against prompt injection, and Slack's formatting. The fixed part is shown read-only, so editing a bot can't remove those rules. When sibot ships a new fixed part, bots don't change on their own: the admin UI says the fixed part is newer, and the next save brings it in.
 
+The fixed part comes in English and Japanese (`fixed-vN.md`, `fixed-vN.ja.md`), with the same rules; the tag and attribute names stay in English. Which one a bot gets is the bot's own setting, its prompt language: the new bot form picks it (the admin UI's language at the time, by default) along with the starting prompt in that language (`default.md`, `default.ja.md`), and the agent tab can change it, which saves a new version. It never follows the language of whoever is using the admin UI, so another admin's save can't switch the rules the model gets. Bots made before the setting existed are English. Every new fixed part ships in every language.
+
 Each save makes a new agent version, made from the version the edit started from: if the agent changed meanwhile (another save, or an edit in the Console), the save fails instead of overwriting it. sibot remembers the versions it made, so one made in the Console is shown as such, as is one whose prompt no longer ends with a fixed part. A bot can pin a version or follow the latest.
 
 ### GitHub repositories

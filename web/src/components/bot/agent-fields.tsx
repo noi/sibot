@@ -1,4 +1,4 @@
-import { Controller, type Control, type FieldErrors, type UseFormRegister } from "react-hook-form"
+import { Controller, useController, useWatch, type Control, type FieldErrors } from "react-hook-form"
 
 import { Field } from "@/components/app/common"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -6,21 +6,30 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@/components/ui/textarea"
 import type { AgentFieldValues } from "@/components/bot/agent"
 import { useI18n } from "@/i18n"
+import { LANGUAGE_NAMES } from "@/lib/sibot"
 import { MODELS, useDB } from "@/api/store"
+import type { PromptLanguage } from "@/api/types"
 
 // sibot's fixed part of every system prompt, read-only: it explains how Slack
-// messages arrive and keeps the rules against prompt injection.
-export function FixedPrompt() {
+// messages arrive and keeps the rules against prompt injection. It is shown
+// in the language the bot's prompts are in.
+export function FixedPrompt({ language }: { language: PromptLanguage }) {
   const db = useDB()
   const { t } = useI18n()
   if (!db.defaults) return null
   return (
     <details className="rounded-lg border">
       <summary className="cursor-pointer px-3 py-2 text-sm">
-        {t("sibot's fixed part (v{version}, read-only)", { version: db.defaults.fixedVersion })}
+        {t("sibot's fixed part (v{version}, {language}, read-only)", {
+          version: db.defaults.fixedVersion,
+          language: LANGUAGE_NAMES[language],
+        })}
       </summary>
-      <pre className="bg-muted max-h-96 overflow-auto rounded-b-lg p-4 font-mono text-xs whitespace-pre-wrap">
-        {db.defaults.fixedPrompt}
+      <pre
+        lang={language}
+        className="bg-muted max-h-96 overflow-auto rounded-b-lg p-4 font-mono text-xs whitespace-pre-wrap"
+      >
+        {db.defaults.fixedPrompts[language]}
       </pre>
     </details>
   )
@@ -28,20 +37,19 @@ export function FixedPrompt() {
 
 export function AgentFields<T extends AgentFieldValues>({
   control,
-  register,
   errors,
 }: {
   control: Control<T>
-  register: UseFormRegister<T>
   errors: FieldErrors<T>
 }) {
   // react-hook-form can't narrow generic paths; these fields always exist on T.
   const c = control as unknown as Control<AgentFieldValues>
-  const r = register as unknown as UseFormRegister<AgentFieldValues>
   const e = errors as FieldErrors<AgentFieldValues>
   const { t } = useI18n()
   const db = useDB()
   const tools = db.defaults?.knownTools ?? []
+  const prompt = useController({ control: c, name: "systemPrompt" }).field
+  const language = useWatch({ control: c, name: "language" })
   return (
     <div className="flex flex-col gap-4">
       <Field label={t("Model")}>
@@ -91,14 +99,50 @@ export function AgentFields<T extends AgentFieldValues>({
         />
       </Field>
       <Field
+        label={t("Prompt language")}
+        hint={t(
+          "The language of sibot's fixed part, and of the prompt a new bot starts with. It belongs to the bot: it doesn't follow the language of whoever edits it.",
+        )}
+      >
+        <Controller
+          control={c}
+          name="language"
+          render={({ field }) => (
+            <Select
+              value={field.value}
+              onValueChange={(v) => {
+                const to = v as PromptLanguage
+                // An untouched starting prompt follows the language; an
+                // edited one is the user's and stays.
+                if (db.defaults && prompt.value.trim() === db.defaults.prompts[field.value].trim()) {
+                  prompt.onChange(db.defaults.prompts[to])
+                }
+                field.onChange(to)
+              }}
+            >
+              <SelectTrigger className="w-40">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {(db.defaults?.languages ?? ["en", "ja"]).map((l) => (
+                  <SelectItem key={l} value={l}>
+                    {LANGUAGE_NAMES[l]}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+        />
+      </Field>
+      <Field
         htmlFor="system-prompt"
         label={t("System prompt")}
         hint={t("This bot's part. sibot adds its fixed part after it; see below.")}
         error={e.systemPrompt?.message}
       >
-        <Textarea id="system-prompt" rows={16} className="font-mono text-xs" {...r("systemPrompt")} />
+        <Textarea id="system-prompt" rows={16} className="font-mono text-xs" {...prompt} />
       </Field>
-      <FixedPrompt />
+      <FixedPrompt language={language} />
     </div>
   )
 }

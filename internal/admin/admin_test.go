@@ -471,8 +471,39 @@ func TestSettings(t *testing.T) {
 		t.Errorf("save: %d %s", code, body)
 	}
 	_, body = h.do("GET", "/api/defaults", nil)
-	if !strings.Contains(body, `"model":"claude-sonnet-5-5"`) || !strings.Contains(body, `"fixedPrompt":"## Messages from Slack`) {
-		t.Errorf("defaults: %.300s", body)
+	for _, want := range []string{`"model":"claude-sonnet-5-5"`, `"languages":["en","ja"]`, `"fixedPrompts":{"en":"## Messages from Slack`, `"ja":"## Slack からのメッセージ`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("defaults lack %s: %.300s", want, body)
+		}
+	}
+}
+
+// A bot's prompt language is set when it is made and changed by a save.
+func TestPromptLanguage(t *testing.T) {
+	h := newHarness(t)
+	code, body := h.do("POST", "/api/bots", map[string]any{
+		"name": "nihongo", "model": "m", "prompt": "短く。", "language": "ja",
+		"slack": map[string]string{"botToken": "xoxb-nihongo", "appToken": "xapp-nihongo"},
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("create: %d %s", code, body)
+	}
+	for _, want := range []string{`"language":"ja"`, `"fixedLanguage":"ja"`, `"fixedPrompt":"## Slack からのメッセージ`, `"prompt":"短く。"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("bot lacks %s", want)
+		}
+	}
+	var b struct{ ID string }
+	_ = json.Unmarshal([]byte(body), &b)
+	code, body = h.do("POST", "/api/bots/"+b.ID+"/agent/versions", map[string]any{"model": "m", "prompt": "短く。", "summary": "English rules", "baseVersion": 1, "language": "en"})
+	if code != http.StatusOK || !strings.Contains(body, `"version":2`) {
+		t.Fatalf("save: %d %s", code, body)
+	}
+	if _, body := h.do("GET", "/api/bots/"+b.ID, nil); !strings.Contains(body, `"language":"en"`) || !strings.Contains(body, `"fixedPrompt":"## Messages from Slack`) {
+		t.Errorf("after the change: %.400s", body)
+	}
+	if code, _ := h.do("POST", "/api/bots/"+b.ID+"/agent/versions", map[string]any{"model": "m", "baseVersion": 2, "language": "fr"}); code != http.StatusBadRequest {
+		t.Errorf("unknown language: %d", code)
 	}
 }
 

@@ -72,27 +72,34 @@ func (s *Server) routes() {
 }
 
 type defaultsJSON struct {
-	Model        string   `json:"model"`
-	Tools        []string `json:"tools"`
-	Prompt       string   `json:"prompt"`
-	KnownTools   []string `json:"knownTools"`
-	FixedPrompt  string   `json:"fixedPrompt"`
-	FixedVersion int      `json:"fixedVersion"`
+	Model      string   `json:"model"`
+	Tools      []string `json:"tools"`
+	KnownTools []string `json:"knownTools"`
+	Languages  []string `json:"languages"`
+	// Prompts and FixedPrompts are by language.
+	Prompts      map[string]string `json:"prompts"`
+	FixedPrompts map[string]string `json:"fixedPrompts"`
+	FixedVersion int               `json:"fixedVersion"`
 }
 
 func (s *Server) getDefaults(w http.ResponseWriter, r *http.Request) {
 	if !s.authorize(w, r, ActionRead) {
 		return
 	}
-	nb, err := s.cfg.Manage.Defaults(r.Context())
+	nb, err := s.cfg.Manage.Defaults(r.Context(), manage.DefaultLanguage)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, defaultsJSON{
-		Model: nb.Model, Tools: nb.Tools, Prompt: nb.Prompt, KnownTools: manage.KnownTools,
-		FixedPrompt: manage.FixedPart(manage.FixedVersion), FixedVersion: manage.FixedVersion,
-	})
+	out := defaultsJSON{
+		Model: nb.Model, Tools: nb.Tools, KnownTools: manage.KnownTools, Languages: manage.Languages,
+		Prompts: map[string]string{}, FixedPrompts: map[string]string{}, FixedVersion: manage.FixedVersion,
+	}
+	for _, l := range manage.Languages {
+		out.Prompts[l] = manage.DefaultPrompt(l)
+		out.FixedPrompts[l] = manage.FixedPart(manage.FixedVersion, l)
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 type tokensJSON struct {
@@ -229,12 +236,14 @@ func (s *Server) getBot(w http.ResponseWriter, r *http.Request) {
 }
 
 type newBotJSON struct {
-	Name        string        `json:"name"`
-	Description string        `json:"description"`
-	Model       string        `json:"model"`
-	Tools       []string      `json:"tools"`
-	Prompt      string        `json:"prompt"`
-	Channels    []channelJSON `json:"channels"`
+	Name        string   `json:"name"`
+	Description string   `json:"description"`
+	Model       string   `json:"model"`
+	Tools       []string `json:"tools"`
+	Prompt      string   `json:"prompt"`
+	// Language is the prompts' language; empty is English.
+	Language string        `json:"language"`
+	Channels []channelJSON `json:"channels"`
 	// Empty scopes start the bot in listed channels only, for all users.
 	ChannelScope store.Scope `json:"channelScope"`
 	UserScope    store.Scope `json:"userScope"`
@@ -280,7 +289,9 @@ func (s *Server) createBot(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	b, err := s.cfg.Manage.Create(ctx, manage.NewBot{Name: nb.Name, Description: nb.Description, Model: nb.Model, Tools: nb.Tools, Prompt: nb.Prompt})
+	b, err := s.cfg.Manage.Create(ctx, manage.NewBot{
+		Name: nb.Name, Description: nb.Description, Model: nb.Model, Tools: nb.Tools, Prompt: nb.Prompt, Language: nb.Language,
+	})
 	if err != nil && b.ID == "" {
 		s.fail(w, r, err)
 		return
@@ -620,6 +631,8 @@ type agentEditJSON struct {
 	Summary string   `json:"summary"`
 	// BaseVersion is the version the edit started from.
 	BaseVersion int `json:"baseVersion"`
+	// Language changes the bot's prompt language; empty keeps it.
+	Language string `json:"language"`
 }
 
 func (s *Server) saveAgentVersion(w http.ResponseWriter, r *http.Request) {
@@ -632,7 +645,7 @@ func (s *Server) saveAgentVersion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v, err := s.cfg.Manage.SaveAgent(r.Context(), r.PathValue("id"),
-		manage.AgentEdit{Model: e.Model, Tools: e.Tools, Prompt: e.Prompt, Summary: e.Summary}, e.BaseVersion)
+		manage.AgentEdit{Model: e.Model, Tools: e.Tools, Prompt: e.Prompt, Summary: e.Summary, Language: e.Language}, e.BaseVersion)
 	if errors.Is(err, agent.ErrConflict) {
 		writeJSON(w, http.StatusConflict, errorBody{fmt.Sprintf("the agent changed after version %d (someone saved, here or in the Console): reload and edit the newest version", e.BaseVersion)})
 		return

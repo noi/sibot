@@ -31,9 +31,10 @@ type versionJSON struct {
 	// Prompt is the bot's part; SystemPrompt is what the API has.
 	Prompt       string `json:"prompt"`
 	SystemPrompt string `json:"systemPrompt"`
-	// FixedVersion is 0 when the prompt doesn't end with a fixed part
-	// sibot knows.
-	FixedVersion int `json:"fixedVersion"`
+	// FixedVersion is 0 (and FixedLanguage empty) when the prompt doesn't
+	// end with a fixed part sibot knows.
+	FixedVersion  int    `json:"fixedVersion"`
+	FixedLanguage string `json:"fixedLanguage"`
 }
 
 type agentJSON struct {
@@ -43,6 +44,11 @@ type agentJSON struct {
 	PinnedVersion  *int          `json:"pinnedVersion"`
 	ChangedOutside bool          `json:"changedOutside"`
 	FixedOutdated  bool          `json:"fixedOutdated"`
+	// Language is the bot's prompt language; FixedPrompt is the current
+	// fixed part in it.
+	Language     string `json:"language"`
+	FixedPrompt  string `json:"fixedPrompt"`
+	FixedVersion int    `json:"fixedVersion"`
 }
 
 type networkingJSON struct {
@@ -218,7 +224,8 @@ func (s *Server) botView(ctx context.Context, b store.Bot) botJSON {
 
 func agentView(b store.Bot, a manage.AgentState) *agentJSON {
 	out := &agentJSON{ID: b.AgentID, Name: "sibot-agent-" + b.ID, Versions: []versionJSON{},
-		ChangedOutside: a.ChangedOutside, FixedOutdated: a.FixedOutdated}
+		ChangedOutside: a.ChangedOutside, FixedOutdated: a.FixedOutdated,
+		Language: b.PromptLanguage, FixedPrompt: manage.FixedPart(manage.FixedVersion, b.PromptLanguage), FixedVersion: manage.FixedVersion}
 	if b.PinnedVersion > 0 {
 		p := b.PinnedVersion
 		out.PinnedVersion = &p
@@ -230,7 +237,7 @@ func agentView(b store.Bot, a manage.AgentState) *agentJSON {
 		}
 		out.Versions = append(out.Versions, versionJSON{
 			Version: ver.Version, CreatedAt: ver.CreatedAt, Summary: ver.Summary, BySibot: ver.BySibot,
-			Model: ver.Model, Tools: tools, Prompt: ver.Prompt, SystemPrompt: ver.System, FixedVersion: ver.FixedVersion,
+			Model: ver.Model, Tools: tools, Prompt: ver.Prompt, SystemPrompt: ver.System, FixedVersion: ver.FixedVersion, FixedLanguage: ver.FixedLanguage,
 		})
 	}
 	return out

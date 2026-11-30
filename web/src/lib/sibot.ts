@@ -1,5 +1,5 @@
 import { currentLang } from "@/i18n/lang"
-import type { Bot, Thread } from "@/api/types"
+import type { Bot, PromptLanguage, Thread } from "@/api/types"
 
 // Slack app manifest for one sibot bot: Socket Mode and app_mention only. The
 // history scopes are for reading the thread with conversations.replies when
@@ -107,3 +107,6 @@ export function answersNoOne(bot: Pick<Bot, "channelScope" | "channels" | "userS
     users: bot.userScope === "listed" && bot.users.length === 0,
   }
 }
+
+// Each language by its own name, whatever the UI's language.
+export const LANGUAGE_NAMES: Record<PromptLanguage, string> = { en: "English", ja: "日本語" }

@@ -47,7 +47,7 @@ func warning(r agent.StopReason) string {
 
 func (b *Bot) runTurn(ctx context.Context, key store.ThreadKey, msgs []chat.Inbound) {
 	log := b.log.With("thread", key.String())
-	ch, ok := b.channels[key.ChannelID]
+	ch, ok := b.settings.Load().channels[key.ChannelID]
 	if !ok {
 		return
 	}

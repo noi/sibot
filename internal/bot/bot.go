@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/noi/sibot/internal/client/agent"
@@ -87,9 +88,7 @@ type Bot struct {
 	agent    agent.Client
 	chat     chat.Client
 	store    Store
-	channels map[string]Channel
-	users    map[string]bool
-	idle     time.Duration
+	settings atomic.Pointer[settings]
 	sweepInt time.Duration
 	limiter  *limiter
 	log      *slog.Logger
@@ -108,34 +107,17 @@ func New(cfg Config) (*Bot, error) {
 	if cfg.Agent == nil || cfg.Chat == nil || cfg.Store == nil {
 		return nil, errors.New("bot: Agent, Chat and Store are required")
 	}
-	if cfg.IdleArchive <= 0 {
-		return nil, errors.New("bot: IdleArchive must be positive")
-	}
-	channels := make(map[string]Channel, len(cfg.Channels))
-	for id, ch := range cfg.Channels {
-		if ch.Mode != ModeThread {
-			return nil, fmt.Errorf("bot: channel %s: unsupported mode %q", id, ch.Mode)
-		}
-		if ch.Session.Agent.ID == "" || ch.Session.EnvironmentID == "" {
-			return nil, fmt.Errorf("bot: channel %s: session agent and environment are required", id)
-		}
-		channels[id] = ch
-	}
-	users := make(map[string]bool, len(cfg.AllowedUsers))
-	for _, u := range cfg.AllowedUsers {
-		users[u] = true
-	}
 	b := &Bot{
 		agent:    cfg.Agent,
 		chat:     cfg.Chat,
 		store:    cfg.Store,
-		channels: channels,
-		users:    users,
-		idle:     cfg.IdleArchive,
 		sweepInt: cfg.SweepInterval,
 		limiter:  &limiter{interval: cfg.UpdateInterval},
 		log:      cfg.Logger,
 		threads:  map[store.ThreadKey]*threadQueue{},
+	}
+	if err := b.Reconfigure(Settings{Channels: cfg.Channels, AllowedUsers: cfg.AllowedUsers, IdleArchive: cfg.IdleArchive}); err != nil {
+		return nil, err
 	}
 	if b.sweepInt <= 0 {
 		b.sweepInt = DefaultSweepInterval
@@ -147,6 +129,44 @@ func New(cfg Config) (*Bot, error) {
 		b.log = slog.Default()
 	}
 	return b, nil
+}
+
+// Settings are the parts of Config that can change while the bot runs.
+type Settings struct {
+	Channels     map[string]Channel
+	AllowedUsers []string
+	IdleArchive  time.Duration
+}
+
+type settings struct {
+	channels map[string]Channel
+	users    map[string]bool
+	idle     time.Duration
+}
+
+// Reconfigure replaces the bot's settings without dropping its connection.
+// Messages from then on are checked against the new ones; a turn already
+// running finishes with the session it has.
+func (b *Bot) Reconfigure(s Settings) error {
+	if s.IdleArchive <= 0 {
+		return errors.New("bot: IdleArchive must be positive")
+	}
+	channels := make(map[string]Channel, len(s.Channels))
+	for id, ch := range s.Channels {
+		if ch.Mode != ModeThread {
+			return fmt.Errorf("bot: channel %s: unsupported mode %q", id, ch.Mode)
+		}
+		if ch.Session.Agent.ID == "" || ch.Session.EnvironmentID == "" {
+			return fmt.Errorf("bot: channel %s: session agent and environment are required", id)
+		}
+		channels[id] = ch
+	}
+	users := make(map[string]bool, len(s.AllowedUsers))
+	for _, u := range s.AllowedUsers {
+		users[u] = true
+	}
+	b.settings.Store(&settings{channels: channels, users: users, idle: s.IdleArchive})
+	return nil
 }
 
 // Run blocks until ctx is done or the chat connection fails. On the way out
@@ -187,11 +207,12 @@ func (b *Bot) handle(ctx context.Context, m chat.Inbound) {
 }
 
 func (b *Bot) allowed(ctx context.Context, log *slog.Logger, m chat.Inbound) bool {
-	if _, ok := b.channels[m.ChannelID]; !ok {
+	set := b.settings.Load()
+	if _, ok := set.channels[m.ChannelID]; !ok {
 		log.InfoContext(ctx, "bot: ignoring message in a channel not in allowed_channels")
 		return false
 	}
-	if len(b.users) > 0 && !b.users[m.UserID] {
+	if len(set.users) > 0 && !set.users[m.UserID] {
 		log.InfoContext(ctx, "bot: ignoring message from a user not in allowed_users")
 		return false
 	}

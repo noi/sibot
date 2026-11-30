@@ -44,6 +44,9 @@ type Client struct {
 	members        map[string][]string
 	messageQueries []chat.MessageRef
 	memberQueries  []string
+	identity       chat.Identity
+	verifyErr      error
+	runErr         error
 }
 
 func New() *Client {
@@ -56,8 +59,34 @@ func New() *Client {
 	}
 }
 
+// SetIdentity sets what Verify returns: id, or err when not nil.
+func (c *Client) SetIdentity(id chat.Identity, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.identity, c.verifyErr = id, err
+}
+
+func (c *Client) Verify(context.Context) (chat.Identity, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.identity, c.verifyErr
+}
+
+// FailRun makes Run return err at once, as when the connection is refused.
+func (c *Client) FailRun(err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.runErr = err
+}
+
 // Run calls h in its own goroutine per message, as the real client does.
 func (c *Client) Run(ctx context.Context, h chat.Handler) error {
+	c.mu.Lock()
+	runErr := c.runErr
+	c.mu.Unlock()
+	if runErr != nil {
+		return runErr
+	}
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	for {

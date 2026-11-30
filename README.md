@@ -15,6 +15,7 @@ internal/client/chat/   chat interface and types
   slack/                implementation; the only place allowed to import slack-go/slack
   fake/
 internal/bot/           thread mode: mention → session → streamed reply; idle archive
+internal/fleet/         runs every enabled bot in the database, each on its own Slack connection
 internal/store/         SQLite state: bots, thread ⇄ session, seen event IDs, provision results
 internal/secret/        seals the credentials kept in the database with the master key
 internal/provision/     reads the definition files and creates or updates the agent and environment

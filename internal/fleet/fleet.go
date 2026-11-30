@@ -285,7 +285,9 @@ func (f *Fleet) runOnce(ctx context.Context, id string, r *runner) error {
 		Chat:         ch,
 		Store:        f.cfg.Store.Bot(id),
 		Channels:     set.Channels,
+		AllChannels:  set.AllChannels,
 		AllowedUsers: set.AllowedUsers,
+		AllUsers:     set.AllUsers,
 		IdleArchive:  set.IdleArchive,
 		Logger:       f.log.With("bot", id),
 	}
@@ -308,8 +310,11 @@ func (f *Fleet) runOnce(ctx context.Context, id string, r *runner) error {
 		r.bot = nil
 		f.mu.Unlock()
 	}()
-	if len(set.Channels) == 0 {
+	if len(set.Channels) == 0 && set.AllChannels == nil {
 		f.log.WarnContext(ctx, "fleet: bot has no channels, so it will answer no one", "bot", id)
+	}
+	if len(set.AllowedUsers) == 0 && !set.AllUsers {
+		f.log.WarnContext(ctx, "fleet: bot has no users, so it will answer no one", "bot", id)
 	}
 	return b.Run(ctx)
 }
@@ -332,21 +337,28 @@ func (f *Fleet) settings(ctx context.Context, id string) (bot.Settings, error) {
 	if err != nil {
 		return bot.Settings{}, err
 	}
-	set := bot.Settings{IdleArchive: global.ThreadIdleArchive, Channels: map[string]bot.Channel{}}
+	set := bot.Settings{IdleArchive: global.ThreadIdleArchive, Channels: map[string]bot.Channel{}, AllUsers: b.UserScope == store.ScopeAll}
 	if b.ThreadIdleArchive > 0 {
 		set.IdleArchive = b.ThreadIdleArchive
 	}
-	if len(chs) > 0 {
+	all := b.ChannelScope == store.ScopeAll
+	if all || len(chs) > 0 {
 		spec, err := f.cfg.Sessions(ctx, id)
 		if err != nil {
 			return bot.Settings{}, fmt.Errorf("session settings: %w", err)
 		}
-		for _, c := range chs {
-			set.Channels[c.ID] = bot.Channel{Mode: bot.ModeThread, Session: spec}
+		if all {
+			set.AllChannels = &spec
+		} else {
+			for _, c := range chs {
+				set.Channels[c.ID] = bot.Channel{Session: spec}
+			}
 		}
 	}
-	for _, u := range users {
-		set.AllowedUsers = append(set.AllowedUsers, u.ID)
+	if !set.AllUsers {
+		for _, u := range users {
+			set.AllowedUsers = append(set.AllowedUsers, u.ID)
+		}
 	}
 	return set, nil
 }

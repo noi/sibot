@@ -35,5 +35,5 @@ Layout:
 - `src/i18n/`: English/Japanese switch; Japanese strings in `src/i18n/ja/`, keyed by the English text, or by `ctx(place, text)` where one English string needs different translations in different places
 - `src/api/`: the API client, the shared cache of what it returned (`store.ts`), and the types the screens use
 
-Channels and users are added by their Slack IDs (a channel's ID is at the
-bottom of its details in Slack).
+Channels and users are picked from what the bot's Slack app lists: the
+channels it is a member of, and the workspace's people.

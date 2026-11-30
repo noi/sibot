@@ -1,5 +1,5 @@
 import { currentLang } from "@/i18n/lang"
-import type { Thread } from "@/api/types"
+import type { Bot, Thread } from "@/api/types"
 
 // Slack app manifest for one sibot bot: Socket Mode and app_mention only. The
 // history scopes are for reading the thread with conversations.replies when
@@ -97,4 +97,13 @@ export function formatDate(iso: string) {
     hour: "2-digit",
     minute: "2-digit",
   })
+}
+
+// answersNoOne says which of a bot's lists, under "only these", has nobody
+// on it: such a bot answers no one.
+export function answersNoOne(bot: Pick<Bot, "channelScope" | "channels" | "userScope" | "users">) {
+  return {
+    channels: bot.channelScope === "listed" && bot.channels.length === 0,
+    users: bot.userScope === "listed" && bot.users.length === 0,
+  }
 }

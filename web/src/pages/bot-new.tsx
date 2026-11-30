@@ -6,7 +6,7 @@ import { useNavigate } from "react-router"
 import { toast } from "sonner"
 import { z } from "zod"
 
-import { ChannelsEditor } from "@/components/app/allow-lists"
+import { ScopeChoice } from "@/components/app/allow-lists"
 import { DefinitionList, Field, Mono, PageHeader } from "@/components/app/common"
 import { ManifestBox, TokenForm } from "@/components/app/slack"
 import { agentFieldsSchema, type AgentFieldValues } from "@/components/bot/agent"
@@ -17,11 +17,11 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { cn } from "@/lib/utils"
-import { useI18n } from "@/i18n"
+import { ctx, useI18n } from "@/i18n"
 import { actions, perform, useDB, type Tokens } from "@/api/store"
-import type { AllowedChannel, AuthTest } from "@/api/types"
+import type { AuthTest, Scope } from "@/api/types"
 
-const STEPS = ["Name", "Slack app", "Agent", "Channels"] as const
+const STEPS = ["Name", "Slack app", "Agent", ctx("bot tab", "Access")] as const
 
 const nameSchema = z.object({
   name: z
@@ -63,7 +63,10 @@ export function BotNewPage() {
   // them again then.
   const [slack, setSlack] = useState<{ tokens: Tokens; auth: AuthTest } | null>(null)
   const [agent, setAgent] = useState<AgentFieldValues | null>(null)
-  const [channels, setChannels] = useState<AllowedChannel[]>([])
+  // Channels start closed, users open: a new bot answers no one until it
+  // is given channels, and then everyone in them.
+  const [channelScope, setChannelScope] = useState<Scope>("listed")
+  const [userScope, setUserScope] = useState<Scope>("all")
   const nameForm = useForm<z.infer<typeof nameSchema>>({ resolver: schemaResolver(nameSchema), defaultValues: meta })
   const { lang, t } = useI18n()
 
@@ -83,7 +86,8 @@ export function BotNewPage() {
         model: agent.model,
         tools: agent.tools,
         prompt: agent.systemPrompt,
-        channels,
+        channelScope,
+        userScope,
         slack: slack.tokens,
       }),
     )
@@ -217,13 +221,36 @@ export function BotNewPage() {
       {step === 3 && slack && (
         <Card>
           <CardHeader>
-            <CardTitle>{t("Allowed channels")}</CardTitle>
+            <CardTitle>{t(ctx("bot tab", "Access"))}</CardTitle>
             <CardDescription>
-              {t("Optional. You can leave this empty and add channels later; until then the bot answers no one.")}
+              {t("Pick the channels and users themselves on the bot's Access tab once it exists: the lists come from Slack.")}
             </CardDescription>
           </CardHeader>
-          <CardContent className="flex flex-col gap-4">
-            <ChannelsEditor value={channels} onChange={setChannels} />
+          <CardContent className="flex flex-col gap-6">
+            <section className="flex flex-col gap-3">
+              <h3 className="text-sm font-medium">{t("Channels")}</h3>
+              <ScopeChoice
+                value={channelScope}
+                onChange={setChannelScope}
+                listed={{
+                  title: t("Only these channels"),
+                  hint: t("Starts with none: the bot answers no one until you pick channels."),
+                }}
+                all={{ title: t("All channels the bot is in"), hint: t("Invite the bot to a channel in Slack to open it there.") }}
+              />
+            </section>
+            <section className="flex flex-col gap-3">
+              <h3 className="text-sm font-medium">{t("Users")}</h3>
+              <ScopeChoice
+                value={userScope}
+                onChange={setUserScope}
+                listed={{
+                  title: t("Only these users"),
+                  hint: t("Starts with none: the bot answers no one until you pick users."),
+                }}
+                all={{ title: t("All users"), hint: t("Anyone who can post in the bot's channels.") }}
+              />
+            </section>
             <div className="flex justify-end gap-2">
               {back}
               <Button onClick={create} disabled={creating}>

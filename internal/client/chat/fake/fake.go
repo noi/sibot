@@ -47,6 +47,11 @@ type Client struct {
 	identity       chat.Identity
 	verifyErr      error
 	runErr         error
+	// privateHidden makes ListJoinedChannels answer as an app without
+	// groups:read; directoryErr fails both listings.
+	privateHidden  bool
+	directoryErr   error
+	directoryCalls int
 }
 
 func New() *Client {
@@ -274,6 +279,65 @@ func (c *Client) SetUser(u chat.User) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.users[u.ID] = u
+}
+
+// ListJoinedChannels lists the conversations set with SetConversation that
+// the bot is a member of, by name.
+func (c *Client) ListJoinedChannels(context.Context) ([]chat.Conversation, bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.directoryCalls++
+	if c.directoryErr != nil {
+		return nil, false, c.directoryErr
+	}
+	var out []chat.Conversation
+	for _, conv := range c.conversations {
+		if conv.IsMember && !conv.IsDM && (!conv.IsPrivate || !c.privateHidden) {
+			out = append(out, conv)
+		}
+	}
+	slices.SortFunc(out, func(a, b chat.Conversation) int { return strings.Compare(a.Name, b.Name) })
+	return out, !c.privateHidden, nil
+}
+
+// ListUsers lists the users set with SetUser that aren't bots, by ID.
+func (c *Client) ListUsers(context.Context) ([]chat.User, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.directoryCalls++
+	if c.directoryErr != nil {
+		return nil, c.directoryErr
+	}
+	var out []chat.User
+	for _, u := range c.users {
+		if !u.IsBot {
+			out = append(out, u)
+		}
+	}
+	slices.SortFunc(out, func(a, b chat.User) int { return strings.Compare(a.ID, b.ID) })
+	return out, nil
+}
+
+// SetPrivateHidden makes ListJoinedChannels leave out private channels, as
+// for an app without groups:read.
+func (c *Client) SetPrivateHidden(hidden bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.privateHidden = hidden
+}
+
+// SetDirectoryErr makes ListJoinedChannels and ListUsers fail with err.
+func (c *Client) SetDirectoryErr(err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.directoryErr = err
+}
+
+// DirectoryCalls counts ListJoinedChannels and ListUsers calls.
+func (c *Client) DirectoryCalls() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.directoryCalls
 }
 
 func (c *Client) Messages() []Message {

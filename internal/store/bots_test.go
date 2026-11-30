@@ -167,7 +167,7 @@ func TestDeleteBotForgetsTokens(t *testing.T) {
 	if err := s.SaveSlack(ctx, a.ID, app, SlackTokens{BotToken: "xoxb-1", AppToken: "xapp-1"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetChannels(ctx, a.ID, []Channel{{ID: "C1"}}); err != nil {
+	if err := s.SetChannels(ctx, a.ID, ScopeListed, []Channel{{ID: "C1"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.DeleteBot(ctx, a.ID); err != nil {
@@ -190,35 +190,56 @@ func TestChannelsAndUsers(t *testing.T) {
 	ctx := context.Background()
 	s, _ := openWithKey(t)
 	a, _ := s.CreateBot(ctx, Bot{ID: NewBotID(), Name: "alpha"})
+	if a.ChannelScope != ScopeListed || a.UserScope != ScopeAll {
+		t.Errorf("new bot scopes: channels %q, users %q; want listed, all", a.ChannelScope, a.UserScope)
+	}
+	if got, _ := s.GetBot(ctx, a.ID); got.ChannelScope != ScopeListed || got.UserScope != ScopeAll {
+		t.Errorf("stored scopes: channels %q, users %q; want listed, all", got.ChannelScope, got.UserScope)
+	}
 
 	chs := []Channel{{ID: "C2", Name: "random"}, {ID: "C1", Name: "general"}}
-	if err := s.SetChannels(ctx, a.ID, chs); err != nil {
+	if err := s.SetChannels(ctx, a.ID, ScopeListed, chs); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.ListChannels(ctx, a.ID)
 	if want := []Channel{{ID: "C1", Name: "general"}, {ID: "C2", Name: "random"}}; err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("ListChannels = %+v, %v; want %+v", got, err, want)
 	}
-	if err := s.SetChannels(ctx, a.ID, []Channel{{ID: "C1"}, {ID: "C1"}}); err == nil {
+	if err := s.SetChannels(ctx, a.ID, ScopeListed, []Channel{{ID: "C1"}, {ID: "C1"}}); err == nil {
 		t.Error("duplicate channel: no error")
 	}
 	if got, _ := s.ListChannels(ctx, a.ID); len(got) != 2 {
 		t.Errorf("a failed SetChannels changed the list: %+v", got)
 	}
-	if err := s.SetChannels(ctx, a.ID, nil); err != nil {
+	if err := s.SetChannels(ctx, a.ID, ScopeAll, chs[:1]); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.GetBot(ctx, a.ID); got.ChannelScope != ScopeAll {
+		t.Errorf("channel scope = %q, want all", got.ChannelScope)
+	}
+	if got, _ := s.ListChannels(ctx, a.ID); len(got) != 1 {
+		t.Errorf("the list under ScopeAll: %+v, want it kept", got)
+	}
+	if err := s.SetChannels(ctx, a.ID, "everywhere", nil); err == nil {
+		t.Error("unknown scope: no error")
+	}
+	if err := s.SetChannels(ctx, a.ID, ScopeListed, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := s.ListChannels(ctx, a.ID); len(got) != 0 {
 		t.Errorf("after clearing: %+v", got)
 	}
 
-	if err := s.SetUsers(ctx, a.ID, []User{{ID: "U1", Name: "alice"}}); err != nil {
+	if err := s.SetUsers(ctx, a.ID, ScopeListed, []User{{ID: "U1", Name: "alice"}}); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := s.ListUsers(ctx, a.ID); !reflect.DeepEqual(got, []User{{ID: "U1", Name: "alice"}}) {
 		t.Errorf("ListUsers = %+v", got)
 	}
-	if err := s.SetUsers(ctx, NewBotID(), nil); !errors.Is(err, ErrNotFound) {
+	if got, _ := s.GetBot(ctx, a.ID); got.UserScope != ScopeListed {
+		t.Errorf("user scope = %q, want listed", got.UserScope)
+	}
+	if err := s.SetUsers(ctx, NewBotID(), ScopeAll, nil); !errors.Is(err, ErrNotFound) {
 		t.Errorf("SetUsers on a missing bot: err = %v, want ErrNotFound", err)
 	}
 }

@@ -40,6 +40,8 @@ type stubSlack struct {
 	// pages, when set for a method, answers by the request's cursor
 	// ("" for the first page) instead of routes.
 	pages map[string]map[string]string
+	// respond, when set and it answers ok, overrides both.
+	respond func(method string, form url.Values) (body string, ok bool)
 
 	mu   sync.Mutex
 	reqs []recorded
@@ -96,6 +98,11 @@ func (s *stubSlack) serve(w http.ResponseWriter, r *http.Request) {
 	body, ok := s.routes[method]
 	if p, paged := s.pages[method]; paged {
 		body, ok = p[r.Form.Get("cursor")]
+	}
+	if s.respond != nil {
+		if b, answered := s.respond(method, r.Form); answered {
+			body, ok = b, true
+		}
 	}
 	if !ok {
 		body = `{"ok":false,"error":"unknown_method"}`

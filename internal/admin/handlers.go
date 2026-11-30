@@ -31,6 +31,8 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/bots/{id}/repair", s.repairBot)
 	m.HandleFunc("PUT /api/bots/{id}/slack", s.setSlackTokens)
 	m.HandleFunc("POST /api/bots/{id}/slack/test", s.testSlackTokens)
+	m.HandleFunc("GET /api/bots/{id}/slack/channels", s.listSlackChannels)
+	m.HandleFunc("GET /api/bots/{id}/slack/users", s.listSlackUsers)
 	m.HandleFunc("PUT /api/bots/{id}/channels", s.setChannels)
 	m.HandleFunc("PUT /api/bots/{id}/users", s.setUsers)
 	m.HandleFunc("POST /api/bots/{id}/agent/versions", s.saveAgentVersion)
@@ -233,7 +235,10 @@ type newBotJSON struct {
 	Tools       []string      `json:"tools"`
 	Prompt      string        `json:"prompt"`
 	Channels    []channelJSON `json:"channels"`
-	Slack       tokensJSON    `json:"slack"`
+	// Empty scopes start the bot in listed channels only, for all users.
+	ChannelScope store.Scope `json:"channelScope"`
+	UserScope    store.Scope `json:"userScope"`
+	Slack        tokensJSON  `json:"slack"`
 }
 
 // createBot checks the tokens before making anything, so a bad token
@@ -265,6 +270,16 @@ func (s *Server) createBot(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	chScope, err := scopeOr(nb.ChannelScope, store.ScopeListed)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	userScope, err := scopeOr(nb.UserScope, store.ScopeAll)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	b, err := s.cfg.Manage.Create(ctx, manage.NewBot{Name: nb.Name, Description: nb.Description, Model: nb.Model, Tools: nb.Tools, Prompt: nb.Prompt})
 	if err != nil && b.ID == "" {
 		s.fail(w, r, err)
@@ -276,7 +291,11 @@ func (s *Server) createBot(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, serr)
 		return
 	}
-	if serr := s.cfg.Store.SetChannels(ctx, b.ID, chs); serr != nil {
+	if serr := s.cfg.Store.SetChannels(ctx, b.ID, chScope, chs); serr != nil {
+		s.fail(w, r, serr)
+		return
+	}
+	if serr := s.cfg.Store.SetUsers(ctx, b.ID, userScope, nil); serr != nil {
 		s.fail(w, r, serr)
 		return
 	}
@@ -292,12 +311,19 @@ func (s *Server) createBot(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, s.botView(ctx, b))
 }
 
+func scopeOr(s, def store.Scope) (store.Scope, error) {
+	switch s {
+	case "":
+		return def, nil
+	case store.ScopeAll, store.ScopeListed:
+		return s, nil
+	}
+	return "", fmt.Errorf("%w: scope %q (all or listed)", errBadRequest, s)
+}
+
 func channels(in []channelJSON) ([]store.Channel, error) {
 	out := make([]store.Channel, 0, len(in))
 	for _, c := range in {
-		if c.Mode != "" && c.Mode != "thread" {
-			return nil, fmt.Errorf("%w: channel %s: mode %q (only thread is supported)", errBadRequest, c.ID, c.Mode)
-		}
 		if !validSlackID(c.ID, "CG") {
 			return nil, fmt.Errorf("%w: %q is not a channel ID", errBadRequest, c.ID)
 		}
@@ -488,6 +514,7 @@ func (s *Server) setSlackTokens(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	s.dir.forget(b.ID)
 	// The connection holds the old tokens: reconnect with the new ones.
 	if b.Enabled {
 		if err := s.cfg.Fleet.Start(b.ID); err != nil {
@@ -523,17 +550,28 @@ func (s *Server) setChannels(w http.ResponseWriter, r *http.Request) {
 	if !s.authorize(w, r, ActionEditBot) {
 		return
 	}
-	var in []channelJSON
+	var in struct {
+		Scope    store.Scope   `json:"scope"`
+		Channels []channelJSON `json:"channels"`
+	}
 	if err := decode(r, &in); err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	chs, err := channels(in)
+	scope, err := scopeOr(in.Scope, "")
+	if err == nil && scope == "" {
+		err = fmt.Errorf("%w: no scope", errBadRequest)
+	}
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	if err := s.cfg.Store.SetChannels(r.Context(), r.PathValue("id"), chs); err != nil {
+	chs, err := channels(in.Channels)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if err := s.cfg.Store.SetChannels(r.Context(), r.PathValue("id"), scope, chs); err != nil {
 		s.fail(w, r, err)
 		return
 	}
@@ -544,20 +582,31 @@ func (s *Server) setUsers(w http.ResponseWriter, r *http.Request) {
 	if !s.authorize(w, r, ActionEditBot) {
 		return
 	}
-	var in []userJSON
+	var in struct {
+		Scope store.Scope `json:"scope"`
+		Users []userJSON  `json:"users"`
+	}
 	if err := decode(r, &in); err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	users := make([]store.User, 0, len(in))
-	for _, u := range in {
+	scope, err := scopeOr(in.Scope, "")
+	if err == nil && scope == "" {
+		err = fmt.Errorf("%w: no scope", errBadRequest)
+	}
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	users := make([]store.User, 0, len(in.Users))
+	for _, u := range in.Users {
 		if !validSlackID(u.ID, "UW") {
 			s.fail(w, r, fmt.Errorf("%w: %q is not a user ID", errBadRequest, u.ID))
 			return
 		}
 		users = append(users, store.User{ID: u.ID, Name: u.Name})
 	}
-	if err := s.cfg.Store.SetUsers(r.Context(), r.PathValue("id"), users); err != nil {
+	if err := s.cfg.Store.SetUsers(r.Context(), r.PathValue("id"), scope, users); err != nil {
 		s.fail(w, r, err)
 		return
 	}

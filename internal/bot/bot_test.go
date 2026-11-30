@@ -109,7 +109,8 @@ func newHarness(t *testing.T, opts ...func(*Config)) *harness {
 		Agent:          h.ag,
 		Chat:           h.chat,
 		Store:          h.st,
-		Channels:       map[string]Channel{channel: {Mode: ModeThread, Session: spec}},
+		Channels:       map[string]Channel{channel: {Session: spec}},
+		AllUsers:       true,
 		IdleArchive:    72 * time.Hour,
 		SweepInterval:  time.Hour,
 		UpdateInterval: time.Millisecond,
@@ -434,7 +435,7 @@ func TestDuplicateEvent(t *testing.T) {
 }
 
 func TestNotAllowed(t *testing.T) {
-	h := newHarness(t, func(c *Config) { c.AllowedUsers = []string{"U1"} })
+	h := newHarness(t, func(c *Config) { c.AllowedUsers, c.AllUsers = []string{"U1"}, false })
 	h.start()
 	h.deliver(chat.Inbound{ChannelID: "C2", TS: rootTS, Text: "hi"})
 	h.deliver(chat.Inbound{UserID: "U2", TS: rootTS, Text: "hi"})
@@ -459,7 +460,7 @@ func TestReconfigure(t *testing.T) {
 		t.Fatal("answered before the channel was added")
 	}
 	err := h.bot.Reconfigure(Settings{
-		Channels:     map[string]Channel{channel: {Mode: ModeThread, Session: spec}},
+		Channels:     map[string]Channel{channel: {Session: spec}},
 		AllowedUsers: []string{"U1"},
 		IdleArchive:  time.Hour,
 	})
@@ -478,6 +479,41 @@ func TestReconfigure(t *testing.T) {
 	}
 	if err := h.bot.Reconfigure(Settings{IdleArchive: 0}); err == nil {
 		t.Error("Reconfigure without IdleArchive: no error")
+	}
+}
+
+// AllChannels answers in channels that aren't listed, with its own
+// sessions; a listed channel keeps its own.
+func TestAllChannels(t *testing.T) {
+	other := SessionSpec{Agent: agent.AgentRef{ID: "agent_2", Version: 1}, EnvironmentID: "env_2"}
+	h := newHarness(t, func(c *Config) { c.AllChannels = &other })
+	h.start()
+	h.deliver(chat.Inbound{ChannelID: "C2", TS: rootTS, Text: "<@UBOT> hi"})
+	h.idle()
+	h.mention("hi")
+	h.idle()
+	turns := h.ag.Turns()
+	if len(turns) != 2 || turns[0].Session == turns[1].Session {
+		t.Fatalf("turns = %+v, want one per channel, each in its own session", turns)
+	}
+	agents := map[string]bool{}
+	for _, tu := range turns {
+		agents[h.ag.SessionInput(tu.Session).Agent.ID] = true
+	}
+	if !agents["agent_1"] || !agents["agent_2"] {
+		t.Errorf("session agents = %v, want agent_1 (listed) and agent_2 (all)", agents)
+	}
+}
+
+// Without AllUsers, an empty user list answers no one: it never falls back
+// to everyone.
+func TestNoUsersAnswersNoOne(t *testing.T) {
+	h := newHarness(t, func(c *Config) { c.AllUsers = false })
+	h.start()
+	h.mention("hi")
+	h.idle()
+	if len(h.ag.Turns()) != 0 || len(h.messages()) != 0 {
+		t.Error("answered with an empty user list")
 	}
 }
 
@@ -816,17 +852,17 @@ func TestNewValidates(t *testing.T) {
 	base := func() Config {
 		return Config{
 			Agent: agentfake.New(), Chat: chatfake.New(), Store: &store.BotStore{},
-			Channels:    map[string]Channel{channel: {Mode: ModeThread, Session: spec}},
+			Channels:    map[string]Channel{channel: {Session: spec}},
 			IdleArchive: time.Hour,
 		}
 	}
 	for name, mod := range map[string]func(*Config){
-		"no store":     func(c *Config) { c.Store = nil },
-		"no idle":      func(c *Config) { c.IdleArchive = 0 },
-		"unknown mode": func(c *Config) { c.Channels[channel] = Channel{Mode: "bot", Session: spec} },
+		"no store": func(c *Config) { c.Store = nil },
+		"no idle":  func(c *Config) { c.IdleArchive = 0 },
 		"no environment": func(c *Config) {
-			c.Channels[channel] = Channel{Mode: ModeThread, Session: SessionSpec{Agent: spec.Agent}}
+			c.Channels[channel] = Channel{Session: SessionSpec{Agent: spec.Agent}}
 		},
+		"no environment for all channels": func(c *Config) { c.AllChannels = &SessionSpec{Agent: spec.Agent} },
 	} {
 		cfg := base()
 		mod(&cfg)

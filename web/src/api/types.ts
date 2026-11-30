@@ -3,18 +3,39 @@
 
 export type BotStatus = "running" | "stopped" | "starting" | "error"
 
-export type ChannelMode = "thread"
+// Whom a bot answers: everyone ("all"), or only those listed. A "listed"
+// scope with an empty list answers no one.
+export type Scope = "all" | "listed"
 
 export interface AllowedChannel {
   id: string
-  // As typed when the channel was added; Slack's own name may have changed.
+  // As of when it was saved; Slack's own name may have changed since.
   name: string
-  mode: ChannelMode
 }
 
 export interface AllowedUser {
   id: string
   name: string
+}
+
+// What the bot's Slack app lists right now, for picking.
+export interface SlackChannel {
+  id: string
+  name: string
+  isPrivate: boolean
+}
+
+export interface SlackChannels {
+  channels: SlackChannel[]
+  // false when the app lacks groups:read, so private channels are missing.
+  includesPrivate: boolean
+}
+
+export interface SlackUser {
+  id: string
+  // The handle; displayName falls back to the real name.
+  name: string
+  displayName: string
 }
 
 export interface SlackWorkspace {
@@ -136,7 +157,11 @@ export interface Bot {
   environment: BotEnvironment | null
   memory: BotMemory | null
   repositories: RepositoryBinding[]
+  // "all" is every channel the bot is a member of; the list is kept but
+  // unused then.
+  channelScope: Scope
   channels: AllowedChannel[]
+  userScope: Scope
   users: AllowedUser[]
   // null inherits the global default.
   threadIdleArchive: string | null

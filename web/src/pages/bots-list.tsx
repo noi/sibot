@@ -57,11 +57,14 @@ function columns(t: T): Columns<Bot> {
         )
       },
     }),
-    h.accessor((b) => b.channels.length, {
+    // "all" sorts after any count.
+    h.accessor((b) => (b.channelScope === "all" ? Infinity : b.channels.length), {
       id: "channels",
       header: t("Channels"),
       cell: (c) =>
-        c.getValue() === 0 ? (
+        c.getValue() === Infinity ? (
+          t("All")
+        ) : c.getValue() === 0 ? (
           <span className="text-muted-foreground" title={t("Answers no one")}>
             0
           </span>

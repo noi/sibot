@@ -60,7 +60,8 @@ JSON over HTTP under `/api/` (`internal/admin`), used by the admin UI. Changes m
 | `GET`, `PATCH`, `DELETE /api/bots/{id}` | read, rename or set the idle archive, delete (`?deleteMemory=true` also deletes the memory store) |
 | `POST /api/bots/{id}/start`, `/stop`, `/repair` | run or stop the bot; finish its Claude resources |
 | `PUT /api/bots/{id}/slack`, `POST …/slack/test` | replace the tokens (the bot reconnects); check the saved ones |
-| `PUT /api/bots/{id}/channels`, `/users` | where it answers, and whom |
+| `PUT /api/bots/{id}/channels`, `/users` | where it answers, and whom: `{"scope": "all" \| "listed", "channels": […]}` (`"users"` for users) |
+| `GET /api/bots/{id}/slack/channels`, `…/slack/users` | what the bot's Slack app lists, to pick from: the channels it is a member of, and the workspace's people (no bots, apps or deactivated accounts). Kept for a minute; `?reload=true` lists again once the copy is 10 s old |
 | `POST /api/bots/{id}/agent/versions`, `PUT …/agent/pin` | save a version from `baseVersion` (409 if the agent moved on); pin one or follow the latest |
 | `PUT /api/bots/{id}/environment/networking`, `PUT …/memory` | network settings; memory on/off, access and instructions |
 | `GET /api/threads`, `POST /api/threads/{session}/archive` | sessions by thread, newest first (`?botId=`, `?limit=`); end one |
@@ -74,7 +75,7 @@ Changing networking, deleting a memory store and the GitHub App will be admin-on
 
 Creating a bot checks its Slack tokens first, then makes `sibot-env-<id>`, `sibot-memory-<id>` and `sibot-agent-<id>` (the ID is a UUID without hyphens; the bot's name is in each description and `sibot_bot_id` in the metadata). A new bot starts with the least it needs:
 
-- stopped, answering only the channels given when it was made (none, unless some were);
+- stopped, answering in no channel until channels are picked (unless it was made with "all channels the bot is in"), and to every user in its channels (unless it was made with "only these users", which starts with none);
 - an environment with `limited` networking and no hosts, no package managers and no MCP servers;
 - a memory store that isn't attached to sessions;
 - the default model (`claude-opus-5-5`, changeable in the settings) and the tools `bash`, `read`, `write`, `edit`, `glob` and `grep`, each with `always_allow`: sibot has no approval UI, and a tool waiting for approval would stall the session. `web_fetch` and `web_search` are left out while no hosts are allowed: they would return nothing.
@@ -120,7 +121,8 @@ Pass it as a file with `SIBOT_MASTER_KEY_FILE` (systemd `LoadCredential`, Docker
 
 ## How a bot behaves
 
-- A mention in one of the bot's channels, from one of its users (everyone in the channel when it has none), starts a session for the thread (the mention's own thread if it is a root message), and later mentions in the thread continue it. Messages from other channels and users are ignored without a reply.
+- Where a bot answers is either every channel it is a member of, or only the channels listed for it; whom it answers is either everyone in those channels, or only the users listed. Under "only these", an empty list answers no one: removing the last channel or user never opens the bot to everyone. Channels and users are picked from what Slack lists (`users.conversations` for the bot's own channels, `users.list` for people), and the Access tab shows their current names, or the names saved with them when Slack can't be reached.
+- A mention in one of the bot's channels, from one of its users, starts a session for the thread (the mention's own thread if it is a root message), and later mentions in the thread continue it. Messages from other channels and users are ignored without a reply.
 - Replies without a mention are never answered and start nothing. When the bot is next mentioned in the thread, it reads the thread with `conversations.replies` and sends the agent the messages posted since its last turn there, from anyone, marked as context apart from the mention it answers. A session's first turn gets the whole thread, the bot's own earlier posts included. At most the newest 50 messages and 16,000 characters go along; the agent is told how many were left out. If the thread can't be read, the turn goes ahead with the mention alone and the footer says so. A mention that starts a thread gets no thread context: other messages in the channel aren't read, except the ones a mention links to (below).
 - A mention can link to Slack messages elsewhere (Copy link on a message). The bot reads each linked message, or its whole thread when the link is to a thread's root or a reply in one, and sends it to the agent marked with where it came from. It reads a link only when the person who posted it and the bot are both members of the linked channel, and the link is to the same workspace. That channel doesn't have to be one of the bot's: answering there and reading from there are separate. DMs and group DMs are never read, and nor are links in messages that don't mention the bot. A link that isn't read reaches the agent as a note saying why, so it can tell the person; when the person isn't in the channel, or the bot can't see it, the note only says the bot reads channels both are members of. At most 3 links per turn are read (the same link twice counts once), each up to 30 messages and 8,000 characters: a long thread keeps its root and newest replies.
 - The reply is posted at once with a "Thinking…" footer and edited as the agent writes. Edits go out at most once every 1.2 s across each bot (each bot is its own app, with its own limits), which keeps `chat.update` under its Tier 3 limit; the newest text is sent, so nothing is lost by skipping edits.
@@ -141,15 +143,15 @@ Create the app in a sandbox workspace, not your company's. sibot receives events
 2. **Bot token scopes** (OAuth & Permissions → Scopes → Bot Token Scopes):
    - `app_mentions:read`: receive mentions
    - `chat:write`: post and update replies
-   - `users:read`: look up who wrote a message
+   - `users:read`: look up who wrote a message, and list the workspace's people to pick from (`users.list`, Tier 2)
    - `channels:history`: read the thread when mentioned (`conversations.replies`), and linked messages (`conversations.history`), in public channels (`groups:history` for private ones)
-   - `channels:read`: check a linked channel before reading it: whether the bot is in it and which workspace it belongs to (`conversations.info`), and whether the person who posted the link is a member (`conversations.members`), in public channels (`groups:read` for private ones)
+   - `channels:read`: check a linked channel before reading it: whether the bot is in it and which workspace it belongs to (`conversations.info`), and whether the person who posted the link is a member (`conversations.members`), and list the bot's channels to pick from (`users.conversations`), in public channels (`groups:read` for private ones; without it, private channels aren't offered)
 
    Install the app to get the bot token (`xoxb-…`). Reinstall after changing scopes.
 
    `conversations.replies`, `conversations.history` and `conversations.info` are Tier 3 methods for an app installed in its own workspace, `conversations.members` Tier 4. Slack limits the history methods much more tightly for apps distributed outside the Marketplace; sibot isn't meant to be distributed that way. The membership check pages through the linked channel's members and stops at the poster, so it costs one call per 1,000 members; a channel of over 20,000 is treated as one the poster isn't in. The bot doesn't ask for any `im:` or `mpim:` scope, so it can't look at DMs or group DMs.
 3. **Event subscriptions** (Event Subscriptions → Subscribe to bot events): `app_mention` only. The bot doesn't need the `message.*` events: it reads a thread when it's mentioned. If an older setup subscribed to `message.channels` / `message.groups` / `message.im`, remove them; the bot drops those events, but Slack keeps sending them.
-4. Invite the bot to each channel it should answer in (`/invite @<bot>`), and add the channel to the bot in the admin UI.
+4. Invite the bot to each channel it should answer in (`/invite @<bot>`), and, unless the bot answers in all its channels, pick the channel on its Access tab.
 
 Scopes and event subscriptions are configured separately: a scope only allows an event, it doesn't subscribe to it, and without the subscription Slack sends nothing. Likewise the two tokens come from different pages and aren't interchangeable; sibot checks their prefixes, then checks both with Slack (`auth.test` and `bots.info` with the bot token, `apps.connections.open` with the app token) before saving them. The tokens are sealed in the database and never shown again.
 

@@ -88,10 +88,11 @@ type Server struct {
 	cfg Config
 	log *slog.Logger
 	mux *http.ServeMux
+	dir *directory
 }
 
 func New(cfg Config) *Server {
-	s := &Server{cfg: cfg, log: cfg.Logger, mux: http.NewServeMux()}
+	s := &Server{cfg: cfg, log: cfg.Logger, mux: http.NewServeMux(), dir: newDirectory()}
 	if s.log == nil {
 		s.log = slog.Default()
 	}

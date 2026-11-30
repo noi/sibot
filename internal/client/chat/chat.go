@@ -50,6 +50,9 @@ const (
 // Conversation is a channel as the bot sees it.
 type Conversation struct {
 	ID string
+	// Name is set by ListJoinedChannels only.
+	Name      string
+	IsPrivate bool
 	// TeamID is the workspace the channel belongs to, empty when the
 	// service doesn't say.
 	TeamID string
@@ -105,6 +108,13 @@ type Client interface {
 	Post(ctx context.Context, channelID, threadTS string, c Content) (MessageRef, error)
 	Update(ctx context.Context, ref MessageRef, c Content) error
 	GetUser(ctx context.Context, userID string) (User, error)
+	// ListJoinedChannels returns the channels the bot is a member of,
+	// without archived ones. private is false when private channels
+	// couldn't be listed (they need a scope the app may not have).
+	ListJoinedChannels(ctx context.Context) (channels []Conversation, private bool, err error)
+	// ListUsers returns the workspace's people: no bots, apps or
+	// deactivated accounts.
+	ListUsers(ctx context.Context) ([]User, error)
 }
 
 type Content struct {

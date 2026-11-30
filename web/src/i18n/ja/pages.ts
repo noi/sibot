@@ -42,8 +42,12 @@ export const pages: Record<string, string> = {
   "Re-enter tokens": "トークンを入力し直す",
   "Verify tokens": "トークンを検証",
   "Allowed channels": "許可チャンネル",
-  "Optional. You can leave this empty and add channels later; until then the bot answers no one.":
-    "任意。空のままにして後からチャンネルを追加できます。追加するまでボットは誰にも応答しません。",
+  "Pick the channels and users themselves on the bot's Access tab once it exists: the lists come from Slack.":
+    "個々のチャンネルとユーザーは、ボットの作成後に許可タブで選びます。候補は Slack から取得します。",
+  "Starts with none: the bot answers no one until you pick channels.":
+    "最初は 1 つもないため、チャンネルを選ぶまでボットは誰にも応答しません。",
+  "Starts with none: the bot answers no one until you pick users.":
+    "最初は 1 人もいないため、ユーザーを選ぶまでボットは誰にも応答しません。",
   "Create bot": "ボットを作成",
   "The environment starts with limited networking and no hosts; the memory store starts off. Change both on the bot's page later.":
     "環境はネットワーク制限ありでホストなし、メモリストアはオフの状態で始まります。どちらも後でボットのページから変更できます。",
@@ -59,11 +63,6 @@ export const pages: Record<string, string> = {
   Repositories: "リポジトリ",
   [ctx("bot tab", "Access")]: "許可",
   Others: "その他",
-  "The bot answers mentions only in these channels. A bot with no channels answers no one.":
-    "ボットはこれらのチャンネルでのメンションにのみ応答します。チャンネルがないボットは誰にも応答しません。",
-  "Allowed users": "許可ユーザー",
-  "Leave empty to let everyone in the allowed channels talk to the bot.":
-    "空にすると、許可チャンネルの全員がボットと会話できます。",
   "{name} started": "{name} を開始しました",
   "{name} stopped": "{name} を停止しました",
   Start: "開始",
@@ -71,6 +70,7 @@ export const pages: Record<string, string> = {
   "The bot is not connected": "ボットが接続されていません",
   "Replace the Slack tokens": "Slack トークンを差し替える",
   "No allowed channels": "許可チャンネルがありません",
+  "No allowed users": "許可ユーザーがいません",
   "Active threads": "アクティブなスレッド",
   "Threads (all time)": "スレッド（累計）",
   Summary: "サマリー",
@@ -85,7 +85,8 @@ export const pages: Record<string, string> = {
   "on ({access}), {n} memories": "オン（{access}）、メモリ {n} 件",
   "none (answers no one)": "なし（誰にも応答しません）",
   Users: "ユーザー",
-  "everyone in allowed channels": "許可チャンネルの全員",
+  everyone: "全員",
+  "all channels the bot is in": "ボットが参加しているすべてのチャンネル",
   Created: "作成日",
   "Claude resources": "Claude のリソース",
   "Created and managed by sibot for this bot. Change them here, not in the Console.":

@@ -6,7 +6,7 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router"
 import { toast } from "sonner"
 import { z } from "zod"
 
-import { ChannelsEditor, UsersEditor } from "@/components/app/allow-lists"
+import { ChannelsCard, UsersCard } from "@/components/app/allow-lists"
 import { DefinitionList, EmptyState, Field, IdText, Mono, PageHeader, StatusBadge } from "@/components/app/common"
 import { AuthTestCard, ManifestBox, TokenForm } from "@/components/app/slack"
 import { ThreadsTable } from "@/components/app/threads-table"
@@ -34,9 +34,9 @@ import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { ctx, useI18n } from "@/i18n"
-import { consoleAgentUrl, formatDate, validateIdleArchive } from "@/lib/sibot"
+import { answersNoOne, consoleAgentUrl, formatDate, validateIdleArchive } from "@/lib/sibot"
 import { actions, effectiveVersion, latestVersion, perform, useDB } from "@/api/store"
-import type { AllowedChannel, AllowedUser, Bot } from "@/api/types"
+import type { Bot } from "@/api/types"
 
 const TABS = ["overview", "agent", "environment", "memory", "repositories", "access", "slack", "others"] as const
 
@@ -97,7 +97,7 @@ export function BotDetailPage() {
           </TabsTrigger>
           <TabsTrigger value="access">
             {t(ctx("bot tab", "Access"))}
-            {bot.channels.length === 0 && <CircleAlertIcon className="text-muted-foreground" />}
+            {(answersNoOne(bot).channels || answersNoOne(bot).users) && <CircleAlertIcon className="text-muted-foreground" />}
           </TabsTrigger>
           <TabsTrigger value="slack">
             {t("Slack app")}
@@ -134,22 +134,8 @@ export function BotDetailPage() {
           <RepositoriesTab bot={bot} />
         </TabsContent>
         <TabsContent value="access" className="flex flex-col gap-6">
-          <ListCard<AllowedChannel>
-            key={`c-${bot.id}`}
-            title={t("Allowed channels")}
-            description={t("The bot answers mentions only in these channels. A bot with no channels answers no one.")}
-            initial={bot.channels}
-            onSave={(channels) => actions.setChannels(bot.id, channels)}
-            render={(v, set) => <ChannelsEditor value={v} onChange={set} />}
-          />
-          <ListCard<AllowedUser>
-            key={`u-${bot.id}`}
-            title={t("Allowed users")}
-            description={t("Leave empty to let everyone in the allowed channels talk to the bot.")}
-            initial={bot.users}
-            onSave={(users) => actions.setUsers(bot.id, users)}
-            render={(v, set) => <UsersEditor value={v} onChange={set} />}
-          />
+          <ChannelsCard key={`c-${bot.id}`} bot={bot} />
+          <UsersCard key={`u-${bot.id}`} bot={bot} />
         </TabsContent>
         <TabsContent value="slack">
           <SlackTab bot={bot} />
@@ -230,6 +216,7 @@ function OverviewTab({ bot }: { bot: Bot }) {
   const used = effectiveVersion(bot)
   const latest = latestVersion(bot)
   const net = bot.environment?.networking
+  const noOne = answersNoOne(bot)
 
   return (
     <div className="flex flex-col gap-6">
@@ -246,7 +233,7 @@ function OverviewTab({ bot }: { bot: Bot }) {
           </AlertDescription>
         </Alert>
       )}
-      {bot.channels.length === 0 && (
+      {noOne.channels && (
         <Alert>
           <CircleAlertIcon />
           <AlertTitle>{t("No allowed channels")}</AlertTitle>
@@ -258,6 +245,23 @@ function OverviewTab({ bot }: { bot: Bot }) {
             ) : (
               <span>
                 The bot answers no one until you <TabLink tab="access">add a channel</TabLink>.
+              </span>
+            )}
+          </AlertDescription>
+        </Alert>
+      )}
+      {noOne.users && (
+        <Alert>
+          <CircleAlertIcon />
+          <AlertTitle>{t("No allowed users")}</AlertTitle>
+          <AlertDescription>
+            {lang === "ja" ? (
+              <span>
+                <TabLink tab="access">ユーザーを追加</TabLink>するか全員を許可するまで、ボットは誰にも応答しません。
+              </span>
+            ) : (
+              <span>
+                The bot answers no one until you <TabLink tab="access">add a user</TabLink> or allow everyone.
               </span>
             )}
           </AlertDescription>
@@ -279,7 +283,9 @@ function OverviewTab({ bot }: { bot: Bot }) {
         <Card>
           <CardHeader>
             <CardDescription>{t("Allowed channels")}</CardDescription>
-            <CardTitle className="text-3xl tabular-nums">{bot.channels.length}</CardTitle>
+            <CardTitle className="text-3xl tabular-nums">
+              {bot.channelScope === "all" ? t("All") : bot.channels.length}
+            </CardTitle>
           </CardHeader>
         </Card>
       </div>
@@ -354,8 +360,18 @@ function OverviewTab({ bot }: { bot: Bot }) {
                       </div>
                     )),
               ],
-              [t("Channels"), bot.channels.map((c) => `#${c.name}`).join(", ") || t("none (answers no one)")],
-              [t("Users"), bot.users.map((u) => `@${u.name}`).join(", ") || t("everyone in allowed channels")],
+              [
+                t("Channels"),
+                bot.channelScope === "all"
+                  ? t("all channels the bot is in")
+                  : bot.channels.map((c) => `#${c.name}`).join(", ") || t("none (answers no one)"),
+              ],
+              [
+                t("Users"),
+                bot.userScope === "all"
+                  ? t("everyone")
+                  : bot.users.map((u) => `@${u.name}`).join(", ") || t("none (answers no one)"),
+              ],
               [t("Created"), formatDate(bot.createdAt)],
             ]}
           />
@@ -423,46 +439,6 @@ function OverviewTab({ bot }: { bot: Bot }) {
         <ThreadsTable threads={threads.slice(0, 5)} showBot={false} />
       </div>
     </div>
-  )
-}
-
-function ListCard<T>({
-  title,
-  description,
-  initial,
-  onSave,
-  render,
-}: {
-  title: string
-  description: string
-  initial: T[]
-  onSave: (v: T[]) => Promise<unknown>
-  render: (v: T[], set: (v: T[]) => void) => ReactNode
-}) {
-  const { t } = useI18n()
-  const [value, setValue] = useState(initial)
-  const dirty = JSON.stringify(value) !== JSON.stringify(initial)
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle>{title}</CardTitle>
-        <CardDescription>{description}</CardDescription>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-4">
-        {render(value, setValue)}
-        <div className="flex justify-end gap-2">
-          <Button variant="ghost" disabled={!dirty} onClick={() => setValue(initial)}>
-            {t("Discard")}
-          </Button>
-          <Button
-            disabled={!dirty}
-            onClick={() => void perform(() => onSave(value), t("{title} saved", { title }))}
-          >
-            {t("Save")}
-          </Button>
-        </div>
-      </CardContent>
-    </Card>
   )
 }
 

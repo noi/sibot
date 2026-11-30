@@ -21,8 +21,7 @@ import (
 const betaHeader = "managed-agents-2026-04-01"
 
 var (
-	_ agent.Client      = (*Client)(nil)
-	_ agent.Provisioner = (*Client)(nil)
+	_ agent.Client = (*Client)(nil)
 )
 
 type Config struct {
@@ -65,9 +64,14 @@ func (c *Client) CreateSession(ctx context.Context, in agent.CreateSessionInput)
 		p.Title = param.NewOpt(in.Title)
 	}
 	if in.MemoryStoreID != "" {
-		p.Resources = []anthropic.BetaSessionNewParamsResourceUnion{{
-			OfMemoryStore: &anthropic.BetaManagedAgentsMemoryStoreResourceParam{MemoryStoreID: in.MemoryStoreID},
-		}}
+		ms := &anthropic.BetaManagedAgentsMemoryStoreResourceParam{
+			MemoryStoreID: in.MemoryStoreID,
+			Access:        anthropic.BetaManagedAgentsMemoryStoreResourceParamAccess(in.MemoryAccess),
+		}
+		if in.MemoryInstructions != "" {
+			ms.Instructions = param.NewOpt(in.MemoryInstructions)
+		}
+		p.Resources = []anthropic.BetaSessionNewParamsResourceUnion{{OfMemoryStore: ms}}
 	}
 	s, err := c.sdk.Beta.Sessions.New(ctx, p)
 	if err != nil {
@@ -141,8 +145,13 @@ func wrapErr(op string, err error) error {
 		return nil
 	}
 	var apiErr *anthropic.Error
-	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
-		return fmt.Errorf("%s: %w: %w", op, agent.ErrNotFound, err)
+	if errors.As(err, &apiErr) {
+		switch apiErr.StatusCode {
+		case http.StatusNotFound:
+			return fmt.Errorf("%s: %w: %w", op, agent.ErrNotFound, err)
+		case http.StatusConflict:
+			return fmt.Errorf("%s: %w: %w", op, agent.ErrConflict, err)
+		}
 	}
 	return fmt.Errorf("%s: %w", op, err)
 }

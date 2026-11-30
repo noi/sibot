@@ -136,6 +136,28 @@ DROP TABLE seen_events;
 ALTER TABLE seen_events_v3 RENAME TO seen_events;
 CREATE INDEX seen_events_by_time ON seen_events (seen_at);
 `,
+	// 4: each bot's Claude resources, and the agent versions sibot made.
+	`
+ALTER TABLE bots ADD COLUMN agent_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE bots ADD COLUMN environment_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE bots ADD COLUMN memory_store_id TEXT NOT NULL DEFAULT '';
+-- NULL follows the agent's latest version.
+ALTER TABLE bots ADD COLUMN pinned_version INTEGER;
+ALTER TABLE bots ADD COLUMN memory_enabled INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE bots ADD COLUMN memory_access TEXT NOT NULL DEFAULT 'read_write';
+ALTER TABLE bots ADD COLUMN memory_instructions TEXT NOT NULL DEFAULT '';
+
+-- A version of the bot's agent that isn't listed here was made outside
+-- sibot (in the Console).
+CREATE TABLE agent_versions (
+	bot_id        TEXT    NOT NULL REFERENCES bots (id),
+	version       INTEGER NOT NULL,
+	summary       TEXT    NOT NULL DEFAULT '',
+	fixed_version INTEGER NOT NULL,
+	created_at    INTEGER NOT NULL,
+	PRIMARY KEY (bot_id, version)
+) STRICT;
+`,
 }
 
 func migrate(ctx context.Context, db *sql.DB, migrations []string) error {

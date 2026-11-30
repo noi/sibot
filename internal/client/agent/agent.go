@@ -10,7 +10,12 @@ import (
 	"errors"
 )
 
-var ErrNotFound = errors.New("agent: not found")
+var (
+	ErrNotFound = errors.New("agent: not found")
+	// ErrConflict is returned when an update was based on a version that is
+	// no longer the current one: someone else changed the resource first.
+	ErrConflict = errors.New("agent: changed by someone else")
+)
 
 type SessionID string
 
@@ -42,16 +47,23 @@ type Provisioner interface {
 	// the name is an error, since provision couldn't tell which one is its own.
 	FindAgentByName(ctx context.Context, name string) (AgentRef, bool, error)
 	CreateAgent(ctx context.Context, def AgentDef) (AgentRef, error)
-	// UpdateAgent creates a new version of the agent rather than editing it in place.
-	UpdateAgent(ctx context.Context, id string, def AgentDef) (AgentRef, error)
+	// UpdateAgent creates a new version of the agent rather than editing it
+	// in place. With base > 0 it fails with ErrConflict unless base is still
+	// the agent's current version; 0 updates unconditionally.
+	UpdateAgent(ctx context.Context, id string, def AgentDef, base int) (AgentRef, error)
 }
 
 type CreateSessionInput struct {
 	Agent         AgentRef
 	EnvironmentID string
 	MemoryStoreID string // empty for none
-	Metadata      map[string]string
-	Title         string
+	// MemoryAccess defaults to ReadWrite.
+	MemoryAccess MemoryAccess
+	// MemoryInstructions tell the agent how to use the store in this
+	// session, on top of the store's name and description.
+	MemoryInstructions string
+	Metadata           map[string]string
+	Title              string
 }
 
 type SessionStatus string
@@ -87,19 +99,26 @@ type Page[T any] struct {
 type Environment struct {
 	ID   string
 	Name string
+	// Config is as the API returned it; ParseNetworking reads the part sibot
+	// edits.
+	Config json.RawMessage
 }
 
 type EnvironmentDef struct {
-	Name string
+	Name        string
+	Description string
+	Metadata    map[string]string
 	// Config is passed to the API uninterpreted, since its shape may change during the beta.
 	Config json.RawMessage
 }
 
 type AgentDef struct {
-	Name   string
-	Model  string
-	System string
-	Tools  []Tool
+	Name        string
+	Description string
+	Metadata    map[string]string
+	Model       string
+	System      string
+	Tools       []Tool
 }
 
 type Tool struct {

@@ -47,8 +47,27 @@ type Bot struct {
 	Enabled bool
 	// ThreadIdleArchive is zero when the bot uses the global default.
 	ThreadIdleArchive time.Duration
+
+	// The bot's Claude resources, empty until made. They are saved with
+	// SaveResources, not UpdateBot.
+	AgentID, EnvironmentID, MemoryStoreID string
+	// PinnedVersion is the agent version new sessions use; 0 follows the
+	// latest. Saved with SetPinnedVersion.
+	PinnedVersion int
+	// Memory is saved with SetMemory.
+	Memory MemorySettings
+
 	// Set by the store.
 	CreatedAt, UpdatedAt time.Time
+}
+
+// MemorySettings are how the bot's memory store is attached to its sessions. The
+// store always exists; only an enabled one is attached.
+type MemorySettings struct {
+	Enabled bool
+	// Access is "read_write" or "read_only".
+	Access       string
+	Instructions string
 }
 
 // CreateBot adds a bot. b.ID must come from NewBotID; the caller picks it so
@@ -69,13 +88,98 @@ VALUES (?, ?, ?, ?, ?, ?, ?)`,
 		return Bot{}, fmt.Errorf("store: create bot %q: %w", b.Name, err)
 	}
 	b.CreatedAt, b.UpdatedAt = fromMillis(now), fromMillis(now)
+	b.Memory = MemorySettings{Access: "read_write"}
 	return b, nil
+}
+
+// SaveResources records the bot's Claude resources. An empty ID leaves the
+// one already saved, so they can be saved one at a time as they are made.
+func (s *Store) SaveResources(ctx context.Context, botID, agentID, environmentID, memoryStoreID string) error {
+	res, err := s.db.ExecContext(ctx, `
+UPDATE bots SET
+	agent_id = CASE WHEN ? = '' THEN agent_id ELSE ? END,
+	environment_id = CASE WHEN ? = '' THEN environment_id ELSE ? END,
+	memory_store_id = CASE WHEN ? = '' THEN memory_store_id ELSE ? END,
+	updated_at = ?
+WHERE id = ? AND deleted_at IS NULL`,
+		agentID, agentID, environmentID, environmentID, memoryStoreID, memoryStoreID, s.nowMillis(), botID)
+	return expectOne(res, err, "save resources of bot "+botID)
+}
+
+// SetPinnedVersion pins the agent version new sessions use; 0 follows the
+// latest.
+func (s *Store) SetPinnedVersion(ctx context.Context, botID string, version int) error {
+	if version < 0 {
+		return fmt.Errorf("store: pin bot %s: version %d", botID, version)
+	}
+	pinned := sql.NullInt64{Int64: int64(version), Valid: version > 0}
+	res, err := s.db.ExecContext(ctx, `UPDATE bots SET pinned_version = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL`,
+		pinned, s.nowMillis(), botID)
+	return expectOne(res, err, "pin bot "+botID)
+}
+
+func (s *Store) SetMemory(ctx context.Context, botID string, m MemorySettings) error {
+	if m.Access != "read_write" && m.Access != "read_only" {
+		return fmt.Errorf("store: set memory of bot %s: access %q", botID, m.Access)
+	}
+	res, err := s.db.ExecContext(ctx, `
+UPDATE bots SET memory_enabled = ?, memory_access = ?, memory_instructions = ?, updated_at = ?
+WHERE id = ? AND deleted_at IS NULL`, m.Enabled, m.Access, m.Instructions, s.nowMillis(), botID)
+	return expectOne(res, err, "set memory of bot "+botID)
+}
+
+// AgentVersion is a version of a bot's agent that sibot made.
+type AgentVersion struct {
+	Version int
+	Summary string
+	// FixedVersion is the version of sibot's fixed system prompt part the
+	// agent version was made with.
+	FixedVersion int
+	// Set by the store.
+	CreatedAt time.Time
+}
+
+func (s *Store) RecordAgentVersion(ctx context.Context, botID string, v AgentVersion) error {
+	_, err := s.db.ExecContext(ctx, `
+INSERT INTO agent_versions (bot_id, version, summary, fixed_version, created_at) VALUES (?, ?, ?, ?, ?)
+ON CONFLICT (bot_id, version) DO UPDATE SET summary = excluded.summary, fixed_version = excluded.fixed_version`,
+		botID, v.Version, v.Summary, v.FixedVersion, s.nowMillis())
+	if err != nil {
+		return fmt.Errorf("store: record version %d of bot %s: %w", v.Version, botID, err)
+	}
+	return nil
+}
+
+// ListAgentVersions returns the versions sibot made for the bot, by version.
+func (s *Store) ListAgentVersions(ctx context.Context, botID string) (map[int]AgentVersion, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT version, summary, fixed_version, created_at FROM agent_versions WHERE bot_id = ?`, botID)
+	if err != nil {
+		return nil, fmt.Errorf("store: list agent versions of bot %s: %w", botID, err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := map[int]AgentVersion{}
+	for rows.Next() {
+		var (
+			v       AgentVersion
+			created int64
+		)
+		if err := rows.Scan(&v.Version, &v.Summary, &v.FixedVersion, &created); err != nil {
+			return nil, fmt.Errorf("store: list agent versions of bot %s: %w", botID, err)
+		}
+		v.CreatedAt = fromMillis(created)
+		out[v.Version] = v
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list agent versions of bot %s: %w", botID, err)
+	}
+	return out, nil
 }
 
 // GetBot returns ErrNotFound for a deleted bot.
 func (s *Store) GetBot(ctx context.Context, id string) (Bot, error) {
 	b, err := scanBot(s.db.QueryRowContext(ctx, `
-SELECT id, name, description, enabled, thread_idle_archive, created_at, updated_at
+SELECT id, name, description, enabled, thread_idle_archive, created_at, updated_at,
+	agent_id, environment_id, memory_store_id, pinned_version, memory_enabled, memory_access, memory_instructions
 FROM bots WHERE id = ? AND deleted_at IS NULL`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Bot{}, fmt.Errorf("store: get bot %s: %w", id, ErrNotFound)
@@ -89,7 +193,8 @@ FROM bots WHERE id = ? AND deleted_at IS NULL`, id))
 // ListBots returns the bots that aren't deleted, oldest first.
 func (s *Store) ListBots(ctx context.Context) ([]Bot, error) {
 	rows, err := s.db.QueryContext(ctx, `
-SELECT id, name, description, enabled, thread_idle_archive, created_at, updated_at
+SELECT id, name, description, enabled, thread_idle_archive, created_at, updated_at,
+	agent_id, environment_id, memory_store_id, pinned_version, memory_enabled, memory_access, memory_instructions
 FROM bots WHERE deleted_at IS NULL ORDER BY created_at, id`)
 	if err != nil {
 		return nil, fmt.Errorf("store: list bots: %w", err)
@@ -146,12 +251,14 @@ func (s *Store) DeleteBot(ctx context.Context, id string) error {
 func scanBot(r scanner) (Bot, error) {
 	var (
 		b                Bot
-		idle             sql.NullInt64
+		idle, pinned     sql.NullInt64
 		created, updated int64
 	)
-	if err := r.Scan(&b.ID, &b.Name, &b.Description, &b.Enabled, &idle, &created, &updated); err != nil {
+	if err := r.Scan(&b.ID, &b.Name, &b.Description, &b.Enabled, &idle, &created, &updated,
+		&b.AgentID, &b.EnvironmentID, &b.MemoryStoreID, &pinned, &b.Memory.Enabled, &b.Memory.Access, &b.Memory.Instructions); err != nil {
 		return Bot{}, err
 	}
+	b.PinnedVersion = int(pinned.Int64)
 	if idle.Valid {
 		b.ThreadIdleArchive = time.Duration(idle.Int64) * time.Millisecond
 	}

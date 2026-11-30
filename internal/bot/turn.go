@@ -187,11 +187,13 @@ func (b *Bot) startSession(ctx context.Context, key store.ThreadKey, ch Channel)
 	}
 	title := "Slack thread " + key.ChannelID + " " + key.RootTS
 	s, err := b.agent.CreateSession(ctx, agent.CreateSessionInput{
-		Agent:         ch.Session.Agent,
-		EnvironmentID: ch.Session.EnvironmentID,
-		MemoryStoreID: ch.Session.MemoryStoreID,
-		Metadata:      meta,
-		Title:         title,
+		Agent:              ch.Session.Agent,
+		EnvironmentID:      ch.Session.EnvironmentID,
+		MemoryStoreID:      ch.Session.MemoryStoreID,
+		MemoryAccess:       ch.Session.MemoryAccess,
+		MemoryInstructions: ch.Session.MemoryInstructions,
+		Metadata:           meta,
+		Title:              title,
 	})
 	if err != nil {
 		return "", err

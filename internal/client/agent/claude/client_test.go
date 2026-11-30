@@ -118,7 +118,7 @@ func TestNotFound(t *testing.T) {
 	if err := c.ArchiveSession(ctx, "sesn_missing"); !errors.Is(err, agent.ErrNotFound) {
 		t.Errorf("ArchiveSession: err = %v, want ErrNotFound", err)
 	}
-	if _, err := c.UpdateAgent(ctx, "agent_missing", agent.AgentDef{Name: "a", Model: "m"}); !errors.Is(err, agent.ErrNotFound) {
+	if _, err := c.UpdateAgent(ctx, "agent_missing", agent.AgentDef{Name: "a", Model: "m"}, 0); !errors.Is(err, agent.ErrNotFound) {
 		t.Errorf("UpdateAgent: err = %v, want ErrNotFound", err)
 	}
 }
@@ -168,7 +168,7 @@ func TestFindEnvironmentByName(t *testing.T) {
 	})
 	ctx := context.Background()
 	got, ok, err := c.FindEnvironmentByName(ctx, "assistant")
-	if err != nil || !ok || got != (agent.Environment{ID: "env_02", Name: "assistant"}) {
+	if err != nil || !ok || got.ID != "env_02" || got.Name != "assistant" {
 		t.Errorf("got %#v, %v, %v", got, ok, err)
 	}
 	_, ok, err = c.FindEnvironmentByName(ctx, "missing")
@@ -197,7 +197,7 @@ func TestUpdateEnvironmentPassesConfigThrough(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != (agent.Environment{ID: "env_01", Name: "assistant"}) {
+	if got.ID != "env_01" || got.Name != "assistant" {
 		t.Errorf("got %#v", got)
 	}
 	assertJSON(t, reqs()[0].body, `{"name":"assistant","config":`+cfg+`}`)
@@ -243,7 +243,7 @@ func TestCreateAndUpdateAgent(t *testing.T) {
 	assertJSON(t, reqs()[0].body, `{"name":"assistant","model":{"id":"claude-opus-5-5"},"system":"You are helpful.","tools":`+tools+`}`)
 
 	def.System = ""
-	ref, err = c.UpdateAgent(ctx, "agent_01", def)
+	ref, err = c.UpdateAgent(ctx, "agent_01", def, 0)
 	if err != nil || ref != (agent.AgentRef{ID: "agent_01", Version: 2}) {
 		t.Fatalf("UpdateAgent = %#v, %v", ref, err)
 	}

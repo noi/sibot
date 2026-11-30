@@ -15,7 +15,10 @@ import (
 	"time"
 
 	// Pure Go (no cgo), so the binary cross-compiles and builds without Xcode tools.
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
+
+	"github.com/noi/sibot/internal/secret"
 )
 
 var ErrNotFound = errors.New("store: not found")
@@ -30,12 +33,16 @@ type Config struct {
 	// Now defaults to time.Now.
 	Now    func() time.Time
 	Logger *slog.Logger
+	// Key seals and opens the secrets kept in the database. Without it the
+	// store works, but the methods that need it return ErrNoKey.
+	Key *secret.Key
 }
 
 type Store struct {
 	db  *sql.DB
 	now func() time.Time
 	log *slog.Logger
+	key *secret.Key
 }
 
 // busyTimeout is how long a write waits for another process holding the
@@ -67,7 +74,7 @@ func Open(ctx context.Context, cfg Config) (*Store, error) {
 		return nil, fmt.Errorf("store: %s: %w", cfg.Path, err)
 	}
 
-	s := &Store{db: db, now: cfg.Now, log: cfg.Logger}
+	s := &Store{db: db, now: cfg.Now, log: cfg.Logger, key: cfg.Key}
 	if s.now == nil {
 		s.now = time.Now
 	}
@@ -107,4 +114,40 @@ func (s *Store) nowMillis() int64 {
 
 func fromMillis(ms int64) time.Time {
 	return time.UnixMilli(ms)
+}
+
+// tx runs fn in a transaction. The error names op.
+func (s *Store) tx(ctx context.Context, op string, fn func(*sql.Tx) error) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: %s: %w", op, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := fn(tx); err != nil {
+		return fmt.Errorf("store: %s: %w", op, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: %s: %w", op, err)
+	}
+	return nil
+}
+
+// expectOne turns an update that matched no row into ErrNotFound.
+func expectOne(res sql.Result, err error, op string) error {
+	if err != nil {
+		return fmt.Errorf("store: %s: %w", op, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("store: %s: %w", op, err)
+	}
+	if n == 0 {
+		return fmt.Errorf("store: %s: %w", op, ErrNotFound)
+	}
+	return nil
+}
+
+func isUnique(err error) bool {
+	var e *sqlite.Error
+	return errors.As(err, &e) && (e.Code() == sqlite3.SQLITE_CONSTRAINT_UNIQUE || e.Code() == sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY)
 }

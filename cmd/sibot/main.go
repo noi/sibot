@@ -19,6 +19,7 @@ import (
 	"github.com/noi/sibot/internal/client/chat/slack"
 	"github.com/noi/sibot/internal/config"
 	"github.com/noi/sibot/internal/provision"
+	"github.com/noi/sibot/internal/secret"
 	"github.com/noi/sibot/internal/store"
 )
 
@@ -27,6 +28,7 @@ const usage = `usage: sibot <command> [-config path]
 commands:
   run        start the bot (run "sibot provision" first)
   provision  create or update the agent and environment from agents/ and environments/
+  keygen     print a new master key, or write it to a new file with -o path
 
 -config defaults to ./config.yaml; without that file, the defaults apply in
 the current directory. Paths in the config file, and the agents/ and
@@ -69,6 +71,8 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 			return errors.New("ANTHROPIC_API_KEY is not set")
 		}
 		return runProvision(ctx, cfg, claude.New(claude.Config{}), stdout)
+	case "keygen":
+		return keygen(args[1:], stdout)
 	case "-h", "--help", "help":
 		_, err := fmt.Fprint(stdout, usage)
 		return err
@@ -76,6 +80,38 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 		fmt.Fprint(os.Stderr, usage)
 		return fmt.Errorf("unknown command %q", args[0])
 	}
+}
+
+// keygen writes a new master key for the secrets in the database. It never
+// replaces an existing file: losing the key that sealed the stored tokens
+// makes them unreadable.
+func keygen(args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("keygen", flag.ContinueOnError)
+	out := fs.String("o", "", "write the key to this new file (mode 0600) instead of stdout")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("keygen: unexpected argument %q", fs.Arg(0))
+	}
+	key := secret.Generate() + "\n"
+	if *out == "" {
+		_, err := io.WriteString(stdout, key)
+		return err
+	}
+	f, err := os.OpenFile(*out, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("keygen: %w", err)
+	}
+	if _, err := io.WriteString(f, key); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("keygen: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("keygen: %w", err)
+	}
+	_, err = fmt.Fprintf(stdout, "wrote %s; point %s at it\n", *out, secret.EnvKeyFile)
+	return err
 }
 
 const defaultConfigPath = "config.yaml"
@@ -151,7 +187,7 @@ func runBot(ctx context.Context, cfg config.Config) error {
 	if err != nil {
 		return err
 	}
-	return serve(ctx, cfg, p, claude.New(claude.Config{}), sl, st, slog.Default())
+	return serve(ctx, cfg, p, claude.New(claude.Config{}), sl, st.Bot(""), slog.Default())
 }
 
 // serve runs the bot until ctx is done.

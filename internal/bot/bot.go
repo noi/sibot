@@ -23,7 +23,7 @@ import (
 	"github.com/noi/sibot/internal/store"
 )
 
-// Store is the part of *store.Store the bot uses.
+// Store is the part of *store.BotStore the bot uses.
 type Store interface {
 	MarkEventSeen(ctx context.Context, eventID string) (bool, error)
 	CreateThread(ctx context.Context, key store.ThreadKey, id agent.SessionID) (store.Thread, error)
@@ -35,7 +35,7 @@ type Store interface {
 	PruneEvents(ctx context.Context) (int64, error)
 }
 
-var _ Store = (*store.Store)(nil)
+var _ Store = (*store.BotStore)(nil)
 
 // Mode is how sessions are held in a channel.
 type Mode string

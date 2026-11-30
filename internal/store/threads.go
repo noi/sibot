@@ -14,7 +14,9 @@ import (
 // session that isn't archived.
 var ErrThreadActive = errors.New("store: thread already has an active session")
 
-// ThreadKey names a thread by its root message, as chat.Inbound.RootTS gives it.
+// ThreadKey names a thread by its root message, as chat.Inbound.RootTS gives
+// it. It is unique within a bot: two bots can be mentioned in one thread, and
+// each holds its own session there.
 type ThreadKey struct {
 	TeamID    string
 	ChannelID string
@@ -23,6 +25,26 @@ type ThreadKey struct {
 
 func (k ThreadKey) String() string {
 	return k.TeamID + "/" + k.ChannelID + "/" + k.RootTS
+}
+
+// BotStore is the part of the store one bot reads and writes: its threads and
+// the Slack events it has seen.
+type BotStore struct {
+	s  *Store
+	id string
+}
+
+// Bot scopes the store to the bot with this ID. The empty ID is the single
+// bot of config.yaml.
+func (s *Store) Bot(id string) *BotStore {
+	return &BotStore{s: s, id: id}
+}
+
+func (b *BotStore) name(key ThreadKey) string {
+	if b.id == "" {
+		return key.String()
+	}
+	return b.id + ":" + key.String()
 }
 
 type Thread struct {
@@ -45,101 +67,101 @@ func (t Thread) Archived() bool {
 // archived gets the new one in its place; a thread with an active session is
 // left alone and ErrThreadActive returned, so two racing mentions can't both
 // attach a session and leak one.
-func (s *Store) CreateThread(ctx context.Context, key ThreadKey, id agent.SessionID) (Thread, error) {
-	now := s.nowMillis()
-	res, err := s.db.ExecContext(ctx, `
-INSERT INTO threads (team_id, channel_id, root_ts, session_id, created_at, last_active_at)
-VALUES (?, ?, ?, ?, ?, ?)
-ON CONFLICT (team_id, channel_id, root_ts) DO UPDATE SET
+func (b *BotStore) CreateThread(ctx context.Context, key ThreadKey, id agent.SessionID) (Thread, error) {
+	now := b.s.nowMillis()
+	res, err := b.s.db.ExecContext(ctx, `
+INSERT INTO threads (bot_id, team_id, channel_id, root_ts, session_id, created_at, last_active_at)
+VALUES (?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (bot_id, team_id, channel_id, root_ts) DO UPDATE SET
 	session_id = excluded.session_id,
 	created_at = excluded.created_at,
 	last_active_at = excluded.last_active_at,
 	archived_at = NULL,
 	seen_ts = ''
 WHERE archived_at IS NOT NULL`,
-		key.TeamID, key.ChannelID, key.RootTS, string(id), now, now)
+		b.id, key.TeamID, key.ChannelID, key.RootTS, string(id), now, now)
 	if err != nil {
-		return Thread{}, fmt.Errorf("store: create thread %s: %w", key, err)
+		return Thread{}, fmt.Errorf("store: create thread %s: %w", b.name(key), err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return Thread{}, fmt.Errorf("store: create thread %s: %w", key, err)
+		return Thread{}, fmt.Errorf("store: create thread %s: %w", b.name(key), err)
 	}
 	if n == 0 {
-		return Thread{}, fmt.Errorf("store: create thread %s: %w", key, ErrThreadActive)
+		return Thread{}, fmt.Errorf("store: create thread %s: %w", b.name(key), ErrThreadActive)
 	}
 	return Thread{Key: key, SessionID: id, CreatedAt: fromMillis(now), LastActiveAt: fromMillis(now)}, nil
 }
 
 // GetThread returns archived threads too; check Thread.Archived.
-func (s *Store) GetThread(ctx context.Context, key ThreadKey) (Thread, error) {
-	row := s.db.QueryRowContext(ctx, `
+func (b *BotStore) GetThread(ctx context.Context, key ThreadKey) (Thread, error) {
+	row := b.s.db.QueryRowContext(ctx, `
 SELECT team_id, channel_id, root_ts, session_id, created_at, last_active_at, archived_at, seen_ts
-FROM threads WHERE team_id = ? AND channel_id = ? AND root_ts = ?`,
-		key.TeamID, key.ChannelID, key.RootTS)
+FROM threads WHERE bot_id = ? AND team_id = ? AND channel_id = ? AND root_ts = ?`,
+		b.id, key.TeamID, key.ChannelID, key.RootTS)
 	t, err := scanThread(row)
 	if errors.Is(err, sql.ErrNoRows) {
-		return Thread{}, fmt.Errorf("store: get thread %s: %w", key, ErrNotFound)
+		return Thread{}, fmt.Errorf("store: get thread %s: %w", b.name(key), ErrNotFound)
 	}
 	if err != nil {
-		return Thread{}, fmt.Errorf("store: get thread %s: %w", key, err)
+		return Thread{}, fmt.Errorf("store: get thread %s: %w", b.name(key), err)
 	}
 	return t, nil
 }
 
 // TouchThread records activity now, which postpones the idle archive.
-func (s *Store) TouchThread(ctx context.Context, key ThreadKey) error {
-	return s.updateThread(ctx, "touch", key, `UPDATE threads SET last_active_at = ?
-WHERE team_id = ? AND channel_id = ? AND root_ts = ?`)
+func (b *BotStore) TouchThread(ctx context.Context, key ThreadKey) error {
+	return b.updateThread(ctx, "touch", key, `UPDATE threads SET last_active_at = ?
+WHERE bot_id = ? AND team_id = ? AND channel_id = ? AND root_ts = ?`)
 }
 
 // MarkThreadSeen records ts as the newest message the session has been sent.
-func (s *Store) MarkThreadSeen(ctx context.Context, key ThreadKey, ts string) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE threads SET seen_ts = ?
-WHERE team_id = ? AND channel_id = ? AND root_ts = ?`, ts, key.TeamID, key.ChannelID, key.RootTS)
+func (b *BotStore) MarkThreadSeen(ctx context.Context, key ThreadKey, ts string) error {
+	res, err := b.s.db.ExecContext(ctx, `UPDATE threads SET seen_ts = ?
+WHERE bot_id = ? AND team_id = ? AND channel_id = ? AND root_ts = ?`, ts, b.id, key.TeamID, key.ChannelID, key.RootTS)
 	if err != nil {
-		return fmt.Errorf("store: mark thread %s seen: %w", key, err)
+		return fmt.Errorf("store: mark thread %s seen: %w", b.name(key), err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return fmt.Errorf("store: mark thread %s seen: %w", key, err)
+		return fmt.Errorf("store: mark thread %s seen: %w", b.name(key), err)
 	}
 	if n == 0 {
-		return fmt.Errorf("store: mark thread %s seen: %w", key, ErrNotFound)
+		return fmt.Errorf("store: mark thread %s seen: %w", b.name(key), ErrNotFound)
 	}
 	return nil
 }
 
 // MarkThreadArchived records that the bot archived the thread's session. It
 // is a no-op on a thread already marked, keeping the first time.
-func (s *Store) MarkThreadArchived(ctx context.Context, key ThreadKey) error {
-	return s.updateThread(ctx, "mark archived", key, `UPDATE threads SET archived_at = COALESCE(archived_at, ?)
-WHERE team_id = ? AND channel_id = ? AND root_ts = ?`)
+func (b *BotStore) MarkThreadArchived(ctx context.Context, key ThreadKey) error {
+	return b.updateThread(ctx, "mark archived", key, `UPDATE threads SET archived_at = COALESCE(archived_at, ?)
+WHERE bot_id = ? AND team_id = ? AND channel_id = ? AND root_ts = ?`)
 }
 
-func (s *Store) updateThread(ctx context.Context, op string, key ThreadKey, query string) error {
-	res, err := s.db.ExecContext(ctx, query, s.nowMillis(), key.TeamID, key.ChannelID, key.RootTS)
+func (b *BotStore) updateThread(ctx context.Context, op string, key ThreadKey, query string) error {
+	res, err := b.s.db.ExecContext(ctx, query, b.s.nowMillis(), b.id, key.TeamID, key.ChannelID, key.RootTS)
 	if err != nil {
-		return fmt.Errorf("store: %s thread %s: %w", op, key, err)
+		return fmt.Errorf("store: %s thread %s: %w", op, b.name(key), err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return fmt.Errorf("store: %s thread %s: %w", op, key, err)
+		return fmt.Errorf("store: %s thread %s: %w", op, b.name(key), err)
 	}
 	if n == 0 {
-		return fmt.Errorf("store: %s thread %s: %w", op, key, ErrNotFound)
+		return fmt.Errorf("store: %s thread %s: %w", op, b.name(key), ErrNotFound)
 	}
 	return nil
 }
 
 // ListIdleThreads returns the active threads with no activity for at least
-// idle (config.yaml's thread_idle_archive), least recently active first.
-func (s *Store) ListIdleThreads(ctx context.Context, idle time.Duration) ([]Thread, error) {
-	cutoff := s.now().Add(-idle).UnixMilli()
-	rows, err := s.db.QueryContext(ctx, `
+// idle (the bot's thread_idle_archive), least recently active first.
+func (b *BotStore) ListIdleThreads(ctx context.Context, idle time.Duration) ([]Thread, error) {
+	cutoff := b.s.now().Add(-idle).UnixMilli()
+	rows, err := b.s.db.QueryContext(ctx, `
 SELECT team_id, channel_id, root_ts, session_id, created_at, last_active_at, archived_at, seen_ts
-FROM threads WHERE archived_at IS NULL AND last_active_at <= ?
-ORDER BY last_active_at`, cutoff)
+FROM threads WHERE bot_id = ? AND archived_at IS NULL AND last_active_at <= ?
+ORDER BY last_active_at`, b.id, cutoff)
 	if err != nil {
 		return nil, fmt.Errorf("store: list idle threads: %w", err)
 	}

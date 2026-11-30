@@ -58,20 +58,20 @@ func TestThreadLifecycle(t *testing.T) {
 	s, c := openFile(t)
 	k := key("100.000001")
 
-	if _, err := s.GetThread(ctx, k); !errors.Is(err, ErrNotFound) {
+	if _, err := s.Bot("").GetThread(ctx, k); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("GetThread before create: err = %v, want ErrNotFound", err)
 	}
-	if err := s.TouchThread(ctx, k); !errors.Is(err, ErrNotFound) {
+	if err := s.Bot("").TouchThread(ctx, k); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("TouchThread before create: err = %v, want ErrNotFound", err)
 	}
-	if err := s.MarkThreadArchived(ctx, k); !errors.Is(err, ErrNotFound) {
+	if err := s.Bot("").MarkThreadArchived(ctx, k); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("MarkThreadArchived before create: err = %v, want ErrNotFound", err)
 	}
-	if err := s.MarkThreadSeen(ctx, k, "100.000002"); !errors.Is(err, ErrNotFound) {
+	if err := s.Bot("").MarkThreadSeen(ctx, k, "100.000002"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("MarkThreadSeen before create: err = %v, want ErrNotFound", err)
 	}
 
-	created, err := s.CreateThread(ctx, k, "sess_1")
+	created, err := s.Bot("").CreateThread(ctx, k, "sess_1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func TestThreadLifecycle(t *testing.T) {
 	if !threadEqual(created, want) {
 		t.Errorf("CreateThread = %+v, want %+v", created, want)
 	}
-	got, err := s.GetThread(ctx, k)
+	got, err := s.Bot("").GetThread(ctx, k)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,46 +88,46 @@ func TestThreadLifecycle(t *testing.T) {
 	}
 
 	c.advance(time.Hour)
-	if err := s.TouchThread(ctx, k); err != nil {
+	if err := s.Bot("").TouchThread(ctx, k); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := s.GetThread(ctx, k); !got.LastActiveAt.Equal(t0.Add(time.Hour)) || !got.CreatedAt.Equal(t0) {
+	if got, _ := s.Bot("").GetThread(ctx, k); !got.LastActiveAt.Equal(t0.Add(time.Hour)) || !got.CreatedAt.Equal(t0) {
 		t.Errorf("after touch: created %v, last active %v; want %v, %v", got.CreatedAt, got.LastActiveAt, t0, t0.Add(time.Hour))
 	}
-	if err := s.MarkThreadSeen(ctx, k, "100.000002"); err != nil {
+	if err := s.Bot("").MarkThreadSeen(ctx, k, "100.000002"); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := s.GetThread(ctx, k); got.SeenTS != "100.000002" {
+	if got, _ := s.Bot("").GetThread(ctx, k); got.SeenTS != "100.000002" {
 		t.Errorf("SeenTS = %q, want 100.000002", got.SeenTS)
 	}
 
-	if _, err := s.CreateThread(ctx, k, "sess_2"); !errors.Is(err, ErrThreadActive) {
+	if _, err := s.Bot("").CreateThread(ctx, k, "sess_2"); !errors.Is(err, ErrThreadActive) {
 		t.Fatalf("CreateThread on active thread: err = %v, want ErrThreadActive", err)
 	}
-	if got, _ := s.GetThread(ctx, k); got.SessionID != "sess_1" {
+	if got, _ := s.Bot("").GetThread(ctx, k); got.SessionID != "sess_1" {
 		t.Errorf("session after refused create = %q, want sess_1", got.SessionID)
 	}
 
 	c.advance(time.Hour)
 	archivedAt := c.now()
-	if err := s.MarkThreadArchived(ctx, k); err != nil {
+	if err := s.Bot("").MarkThreadArchived(ctx, k); err != nil {
 		t.Fatal(err)
 	}
 	c.advance(time.Hour)
-	if err := s.MarkThreadArchived(ctx, k); err != nil {
+	if err := s.Bot("").MarkThreadArchived(ctx, k); err != nil {
 		t.Fatalf("MarkThreadArchived twice: %v", err)
 	}
-	got, _ = s.GetThread(ctx, k)
+	got, _ = s.Bot("").GetThread(ctx, k)
 	if !got.Archived() || !got.ArchivedAt.Equal(archivedAt) {
 		t.Errorf("ArchivedAt = %v, want %v (the first mark)", got.ArchivedAt, archivedAt)
 	}
 
-	renewed, err := s.CreateThread(ctx, k, "sess_2")
+	renewed, err := s.Bot("").CreateThread(ctx, k, "sess_2")
 	if err != nil {
 		t.Fatalf("CreateThread on archived thread: %v", err)
 	}
 	want = Thread{Key: k, SessionID: "sess_2", CreatedAt: c.now(), LastActiveAt: c.now()}
-	got, _ = s.GetThread(ctx, k)
+	got, _ = s.Bot("").GetThread(ctx, k)
 	if !threadEqual(renewed, want) || !threadEqual(got, want) {
 		t.Errorf("after re-create: returned %+v, stored %+v, want %+v", renewed, got, want)
 	}
@@ -138,13 +138,13 @@ func TestThreadKeyIncludesTeam(t *testing.T) {
 	s, _ := openFile(t)
 	a := ThreadKey{TeamID: "T1", ChannelID: "C1", RootTS: "1.1"}
 	b := ThreadKey{TeamID: "T2", ChannelID: "C1", RootTS: "1.1"}
-	if _, err := s.CreateThread(ctx, a, "sess_a"); err != nil {
+	if _, err := s.Bot("").CreateThread(ctx, a, "sess_a"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.CreateThread(ctx, b, "sess_b"); err != nil {
+	if _, err := s.Bot("").CreateThread(ctx, b, "sess_b"); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := s.GetThread(ctx, b); got.SessionID != "sess_b" {
+	if got, _ := s.Bot("").GetThread(ctx, b); got.SessionID != "sess_b" {
 		t.Errorf("GetThread(%v).SessionID = %q, want sess_b", b, got.SessionID)
 	}
 }
@@ -161,7 +161,7 @@ func TestCreateThreadConcurrent(t *testing.T) {
 	for i := range n {
 		wg.Go(func() {
 			id := agent.SessionID(fmt.Sprintf("sess_%d", i))
-			_, err := s.CreateThread(ctx, key("1.1"), id)
+			_, err := s.Bot("").CreateThread(ctx, key("1.1"), id)
 			switch {
 			case err == nil:
 				mu.Lock()
@@ -176,7 +176,7 @@ func TestCreateThreadConcurrent(t *testing.T) {
 	if len(winners) != 1 {
 		t.Fatalf("%d CreateThread calls succeeded (%v), want 1", len(winners), winners)
 	}
-	if got, _ := s.GetThread(ctx, key("1.1")); got.SessionID != winners[0] {
+	if got, _ := s.Bot("").GetThread(ctx, key("1.1")); got.SessionID != winners[0] {
 		t.Errorf("stored session %q, want the winner %q", got.SessionID, winners[0])
 	}
 }
@@ -188,14 +188,14 @@ func TestListIdleThreads(t *testing.T) {
 
 	// Created 100h, 80h, 75h, 72h and 10h before the check.
 	for _, root := range []string{"old", "archived", "mid", "exact", "fresh"} {
-		if _, err := s.CreateThread(ctx, key(root), agent.SessionID("sess_"+root)); err != nil {
+		if _, err := s.Bot("").CreateThread(ctx, key(root), agent.SessionID("sess_"+root)); err != nil {
 			t.Fatal(err)
 		}
 		switch root {
 		case "old":
 			c.advance(20 * time.Hour)
 		case "archived":
-			if err := s.MarkThreadArchived(ctx, key(root)); err != nil {
+			if err := s.Bot("").MarkThreadArchived(ctx, key(root)); err != nil {
 				t.Fatal(err)
 			}
 			c.advance(5 * time.Hour)
@@ -207,7 +207,7 @@ func TestListIdleThreads(t *testing.T) {
 	}
 	c.advance(10 * time.Hour)
 
-	got, err := s.ListIdleThreads(ctx, idle)
+	got, err := s.Bot("").ListIdleThreads(ctx, idle)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,15 +220,15 @@ func TestListIdleThreads(t *testing.T) {
 	}
 
 	// Activity takes a thread off the list.
-	if err := s.TouchThread(ctx, key("old")); err != nil {
+	if err := s.Bot("").TouchThread(ctx, key("old")); err != nil {
 		t.Fatal(err)
 	}
-	got, _ = s.ListIdleThreads(ctx, idle)
+	got, _ = s.Bot("").ListIdleThreads(ctx, idle)
 	if len(got) != 2 || got[0].Key.RootTS != "mid" {
 		t.Errorf("after touching old: %+v", got)
 	}
 
-	none, err := s.ListIdleThreads(ctx, 1000*time.Hour)
+	none, err := s.Bot("").ListIdleThreads(ctx, 1000*time.Hour)
 	if err != nil || none != nil {
 		t.Errorf("ListIdleThreads(1000h) = %v, %v; want nil, nil", none, err)
 	}
@@ -239,7 +239,7 @@ func TestMarkEventSeen(t *testing.T) {
 	s, _ := openFile(t)
 
 	for i, want := range []bool{true, false, false} {
-		got, err := s.MarkEventSeen(ctx, "Ev1")
+		got, err := s.Bot("").MarkEventSeen(ctx, "Ev1")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -247,10 +247,10 @@ func TestMarkEventSeen(t *testing.T) {
 			t.Errorf("call %d: MarkEventSeen(Ev1) = %v, want %v", i+1, got, want)
 		}
 	}
-	if first, _ := s.MarkEventSeen(ctx, "Ev2"); !first {
+	if first, _ := s.Bot("").MarkEventSeen(ctx, "Ev2"); !first {
 		t.Error("MarkEventSeen(Ev2) = false, want true")
 	}
-	if _, err := s.MarkEventSeen(ctx, ""); err == nil {
+	if _, err := s.Bot("").MarkEventSeen(ctx, ""); err == nil {
 		t.Error("MarkEventSeen(\"\"): no error")
 	}
 }
@@ -268,7 +268,7 @@ func TestMarkEventSeenConcurrent(t *testing.T) {
 	for i := range ids * callers {
 		id := fmt.Sprintf("Ev%d", i%ids)
 		wg.Go(func() {
-			ok, err := s.MarkEventSeen(ctx, id)
+			ok, err := s.Bot("").MarkEventSeen(ctx, id)
 			if err != nil {
 				t.Errorf("MarkEventSeen(%s): %v", id, err)
 				return
@@ -307,7 +307,7 @@ func TestMarkEventSeenAcrossConnections(t *testing.T) {
 			st = b
 		}
 		wg.Go(func() {
-			ok, err := st.MarkEventSeen(ctx, "Ev1")
+			ok, err := st.Bot("").MarkEventSeen(ctx, "Ev1")
 			if err != nil {
 				t.Errorf("MarkEventSeen: %v", err)
 				return
@@ -329,26 +329,26 @@ func TestPruneEvents(t *testing.T) {
 	ctx := context.Background()
 	s, c := openFile(t)
 
-	if _, err := s.MarkEventSeen(ctx, "old"); err != nil {
+	if _, err := s.Bot("").MarkEventSeen(ctx, "old"); err != nil {
 		t.Fatal(err)
 	}
 	c.advance(EventRetention - time.Hour)
-	if _, err := s.MarkEventSeen(ctx, "recent"); err != nil {
+	if _, err := s.Bot("").MarkEventSeen(ctx, "recent"); err != nil {
 		t.Fatal(err)
 	}
 	c.advance(time.Hour + time.Millisecond)
 
-	n, err := s.PruneEvents(ctx)
+	n, err := s.Bot("").PruneEvents(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if n != 1 {
 		t.Errorf("PruneEvents removed %d, want 1", n)
 	}
-	if again, _ := s.MarkEventSeen(ctx, "recent"); again {
+	if again, _ := s.Bot("").MarkEventSeen(ctx, "recent"); again {
 		t.Error("recent event forgotten by prune")
 	}
-	if again, _ := s.MarkEventSeen(ctx, "old"); !again {
+	if again, _ := s.Bot("").MarkEventSeen(ctx, "old"); !again {
 		t.Error("old event still remembered after prune")
 	}
 }
@@ -411,13 +411,13 @@ func TestMemory(t *testing.T) {
 		return s
 	}
 	a, b := open(), open()
-	if _, err := a.CreateThread(ctx, key("1.1"), "sess_1"); err != nil {
+	if _, err := a.Bot("").CreateThread(ctx, key("1.1"), "sess_1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.GetThread(ctx, key("1.1")); err != nil {
+	if _, err := a.Bot("").GetThread(ctx, key("1.1")); err != nil {
 		t.Errorf("GetThread on the same memory store: %v", err)
 	}
-	if _, err := b.GetThread(ctx, key("1.1")); !errors.Is(err, ErrNotFound) {
+	if _, err := b.Bot("").GetThread(ctx, key("1.1")); !errors.Is(err, ErrNotFound) {
 		t.Errorf("another memory store sees the thread: err = %v", err)
 	}
 }
@@ -429,7 +429,7 @@ func TestReopenKeepsData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.CreateThread(ctx, key("1.1"), "sess_1"); err != nil {
+	if _, err := s.Bot("").CreateThread(ctx, key("1.1"), "sess_1"); err != nil {
 		t.Fatal(err)
 	}
 	_ = s.Close()
@@ -439,7 +439,7 @@ func TestReopenKeepsData(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = s.Close() }()
-	if got, err := s.GetThread(ctx, key("1.1")); err != nil || got.SessionID != "sess_1" {
+	if got, err := s.Bot("").GetThread(ctx, key("1.1")); err != nil || got.SessionID != "sess_1" {
 		t.Errorf("after reopen: %+v, %v", got, err)
 	}
 }
@@ -538,7 +538,7 @@ VALUES ('T1', 'C1', '100.000001', 'sess_1', 0, 0)`); err != nil {
 	_ = db.Close()
 
 	s, _ := openAt(t, path)
-	got, err := s.GetThread(ctx, key("100.000001"))
+	got, err := s.Bot("").GetThread(ctx, key("100.000001"))
 	if err != nil {
 		t.Fatal(err)
 	}

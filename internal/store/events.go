@@ -21,13 +21,13 @@ const EventRetention = 48 * time.Hour
 
 // MarkEventSeen reports whether this is the first time eventID was seen, and
 // records it. Concurrent calls with the same ID get true exactly once.
-func (s *Store) MarkEventSeen(ctx context.Context, eventID string) (bool, error) {
+func (b *BotStore) MarkEventSeen(ctx context.Context, eventID string) (bool, error) {
 	if eventID == "" {
 		return false, errors.New("store: mark event seen: empty event ID")
 	}
-	res, err := s.db.ExecContext(ctx, `
-INSERT INTO seen_events (event_id, seen_at) VALUES (?, ?)
-ON CONFLICT (event_id) DO NOTHING`, eventID, s.nowMillis())
+	res, err := b.s.db.ExecContext(ctx, `
+INSERT INTO seen_events (bot_id, event_id, seen_at) VALUES (?, ?, ?)
+ON CONFLICT (bot_id, event_id) DO NOTHING`, b.id, eventID, b.s.nowMillis())
 	if err != nil {
 		return false, fmt.Errorf("store: mark event %s seen: %w", eventID, err)
 	}
@@ -40,9 +40,9 @@ ON CONFLICT (event_id) DO NOTHING`, eventID, s.nowMillis())
 
 // PruneEvents forgets event IDs first seen more than EventRetention ago and
 // returns how many.
-func (s *Store) PruneEvents(ctx context.Context) (int64, error) {
-	cutoff := s.now().Add(-EventRetention).UnixMilli()
-	res, err := s.db.ExecContext(ctx, `DELETE FROM seen_events WHERE seen_at < ?`, cutoff)
+func (b *BotStore) PruneEvents(ctx context.Context) (int64, error) {
+	cutoff := b.s.now().Add(-EventRetention).UnixMilli()
+	res, err := b.s.db.ExecContext(ctx, `DELETE FROM seen_events WHERE bot_id = ? AND seen_at < ?`, b.id, cutoff)
 	if err != nil {
 		return 0, fmt.Errorf("store: prune events: %w", err)
 	}

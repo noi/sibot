@@ -11,7 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Textarea } from "@/components/ui/textarea"
-import { useI18n } from "@/i18n"
+import { ctx, useI18n } from "@/i18n"
 import { formatDate, timeAgo } from "@/lib/sibot"
 import { actions, perform } from "@/api/store"
 import type { Bot, BotMemory } from "@/api/types"
@@ -87,7 +87,7 @@ export function MemoryTab({ bot, memory: m }: { bot: Bot; memory: BotMemory }) {
             {enabled && (
               <>
                 <SharedMemoryWarning />
-                <Field label={t("Access")}>
+                <Field label={t(ctx("memory access", "Access"))}>
                   <Controller
                     control={form.control}
                     name="access"

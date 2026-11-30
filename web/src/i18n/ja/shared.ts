@@ -131,8 +131,8 @@ export const shared: Record<string, string> = {
 
   // settings page
   Settings: "設定",
-  "Global defaults. Each bot can override them on its Settings tab.":
-    "全体のデフォルト値です。各ボットの設定タブで上書きできます。",
+  "Global defaults. Each bot can override them on its Others tab.":
+    "全体のデフォルト値です。各ボットのその他タブで上書きできます。",
   Defaults: "デフォルト",
   "Defaults saved": "デフォルトを保存しました",
   "Overridden by {bots}. Minimum 1m.": "{bots} で上書きされています。最小 1m。",

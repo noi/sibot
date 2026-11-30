@@ -1,3 +1,5 @@
+import { ctx } from "../index"
+
 export const pages: Record<string, string> = {
   // bots-list
   Bot: "ボット",
@@ -55,8 +57,8 @@ export const pages: Record<string, string> = {
   on: "オン",
   off: "オフ",
   Repositories: "リポジトリ",
-  Access: "アクセス",
-  Settings: "設定",
+  [ctx("bot tab", "Access")]: "許可",
+  Others: "その他",
   "The bot answers mentions only in these channels. A bot with no channels answers no one.":
     "ボットはこれらのチャンネルでのメンションにのみ応答します。チャンネルがないボットは誰にも応答しません。",
   "Allowed users": "許可ユーザー",

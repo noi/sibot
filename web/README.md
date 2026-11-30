@@ -32,7 +32,7 @@ Layout:
 - `src/components/bot/`: the bot detail tabs (agent, environment, memory, repositories)
 - `src/components/app/`: shared app components (layout, tables, Slack and GitHub App helpers)
 - `src/components/ui/`: shadcn/ui components, added with `npx shadcn@latest add <name>`
-- `src/i18n/`: English/Japanese switch; Japanese strings in `src/i18n/ja/`, keyed by the English text
+- `src/i18n/`: English/Japanese switch; Japanese strings in `src/i18n/ja/`, keyed by the English text, or by `ctx(place, text)` where one English string needs different translations in different places
 - `src/api/`: the API client, the shared cache of what it returned (`store.ts`), and the types the screens use
 
 Channels and users are added by their Slack IDs (a channel's ID is at the

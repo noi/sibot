@@ -1,5 +1,5 @@
 import { currentLang } from "@/i18n/lang"
-import type { Thread } from "@/mock/types"
+import type { Thread } from "@/api/types"
 
 // Slack app manifest for one sibot bot: Socket Mode and app_mention only. The
 // history scopes are for reading the thread with conversations.replies when

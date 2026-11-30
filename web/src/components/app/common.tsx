@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { useI18n } from "@/i18n"
 import { cn } from "@/lib/utils"
-import type { BotStatus } from "@/mock/types"
+import type { BotStatus } from "@/api/types"
 
 export function PageHeader({
   title,
@@ -41,12 +41,14 @@ export function PageHeader({
 const statusStyle: Record<BotStatus, string> = {
   running: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400",
   stopped: "bg-muted text-muted-foreground",
+  starting: "bg-amber-500/15 text-amber-700 dark:text-amber-400",
   error: "bg-destructive/15 text-destructive",
 }
 
 const statusDot: Record<BotStatus, string> = {
   running: "bg-emerald-500",
   stopped: "bg-muted-foreground",
+  starting: "bg-amber-500",
   error: "bg-destructive",
 }
 

@@ -1,13 +1,13 @@
-// sibot's own records (bots, threads, settings) plus, per bot, the Claude
-// Managed Agents resources sibot creates for it: one agent, one environment
-// and one memory store, named sibot-{agent,env,memory}-<bot id>.
+// The shapes the screens work with. src/api/store.ts builds them from what
+// the sibot admin API (internal/admin) returns.
 
-export type BotStatus = "running" | "stopped" | "error"
+export type BotStatus = "running" | "stopped" | "starting" | "error"
 
 export type ChannelMode = "thread"
 
 export interface AllowedChannel {
   id: string
+  // As typed when the channel was added; Slack's own name may have changed.
   name: string
   mode: ChannelMode
 }
@@ -23,26 +23,36 @@ export interface SlackWorkspace {
   domain: string
 }
 
+export interface AuthTest {
+  ok: boolean
+  team: SlackWorkspace
+  botUserId: string
+  botUserName: string
+  appId: string
+  error?: string
+}
+
 export interface SlackCredentials {
   botTokenSet: boolean
   appTokenSet: boolean
   updatedAt: string | null
-  authTest: {
-    ok: boolean
-    team: SlackWorkspace
-    botUserId: string
-    botUserName: string
-    error?: string
-  } | null
+  authTest: AuthTest | null
 }
 
 export interface AgentVersion {
   version: number
   createdAt: string
+  // Empty for a version made outside sibot.
   summary: string
+  bySibot: boolean
   model: string
   tools: string[]
+  // The bot's part of the system prompt; all of it when fixedVersion is 0.
+  prompt: string
+  // What the API has: the bot's part followed by sibot's fixed part.
   systemPrompt: string
+  // 0 when the prompt doesn't end with a fixed part sibot knows.
+  fixedVersion: number
 }
 
 export interface BotAgent {
@@ -54,6 +64,8 @@ export interface BotAgent {
   pinnedVersion: number | null
   // The newest version wasn't made by sibot (someone edited it in the Console).
   changedOutside: boolean
+  // The newest version doesn't have sibot's current fixed part.
+  fixedOutdated: boolean
 }
 
 export type NetworkingType = "limited" | "unrestricted"
@@ -68,22 +80,16 @@ export interface Networking {
 export interface BotEnvironment {
   id: string
   name: string
-  networking: Networking
-  updatedAt: string
+  // null when it couldn't be read from the API.
+  networking: Networking | null
 }
 
 export type MemoryAccess = "read_write" | "read_only"
 
 export interface Memory {
   path: string
-  content: string
+  size: number
   updatedAt: string
-}
-
-export interface MemoryStoreVersion {
-  version: number
-  createdAt: string
-  change: string
 }
 
 export interface BotMemory {
@@ -94,7 +100,6 @@ export interface BotMemory {
   access: MemoryAccess
   instructions: string
   memories: Memory[]
-  versions: MemoryStoreVersion[]
 }
 
 export type RepoPermission = "read" | "write"
@@ -120,12 +125,16 @@ export interface Bot {
   id: string
   name: string
   description: string
+  // Whether the bot should run; status is whether it does.
+  enabled: boolean
   status: BotStatus
   statusMessage?: string
-  workspace: SlackWorkspace
-  agent: BotAgent
-  environment: BotEnvironment
-  memory: BotMemory
+  // null until the Slack tokens are saved.
+  workspace: SlackWorkspace | null
+  // null until made; see complete.
+  agent: BotAgent | null
+  environment: BotEnvironment | null
+  memory: BotMemory | null
   // At most one App per bot, so what a bot can reach is bounded by that App's
   // installations on GitHub. null when the bot binds no repositories.
   githubAppId: number | null
@@ -135,6 +144,10 @@ export interface Bot {
   // null inherits the global default.
   threadIdleArchive: string | null
   credentials: SlackCredentials
+  // false while any of the Claude resources is missing; repair makes them.
+  complete: boolean
+  // What sibot couldn't read or finish; the rest of the bot is still shown.
+  problems: string[]
   createdAt: string
 }
 
@@ -143,11 +156,12 @@ export type ThreadStatus = "active" | "archived"
 export interface Thread {
   sessionId: string
   botId: string
+  teamId: string
   channelId: string
+  // The channel's name when the bot lists it, else its ID.
   channelName: string
   threadTs: string
   startedBy: AllowedUser
-  title: string
   status: ThreadStatus
   turns: number
   startedAt: string
@@ -169,21 +183,21 @@ export interface GitHubApp {
   privateKeySet: boolean
   keyUpdatedAt: string | null
   installations: GitHubInstallation[]
-}
-
-// A starting point for a new bot's agent, imported from agents/*.md.
-export interface AgentTemplate {
-  name: string
-  description: string
-  model: string
-  tools: string[]
-  systemPrompt: string
+  // Why the installations couldn't be read, if they couldn't.
+  error?: string
 }
 
 export interface GlobalSettings {
-  // Each bot uses at most one App. Empty until an admin registers one;
-  // repositories can't be bound before.
-  githubApps: GitHubApp[]
   threadIdleArchive: string
   defaultModel: string
+}
+
+// What a new bot starts with, and sibot's fixed part of every system prompt.
+export interface Defaults {
+  model: string
+  tools: string[]
+  prompt: string
+  knownTools: string[]
+  fixedPrompt: string
+  fixedVersion: number
 }

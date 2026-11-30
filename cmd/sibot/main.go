@@ -25,6 +25,7 @@ import (
 	"github.com/noi/sibot/internal/manage"
 	"github.com/noi/sibot/internal/secret"
 	"github.com/noi/sibot/internal/store"
+	"github.com/noi/sibot/web"
 )
 
 const usage = `usage: sibot <command> [flags]
@@ -159,9 +160,14 @@ func serve(ctx context.Context, d deps) error {
 	if err != nil {
 		return err
 	}
+	ui, ok := web.UI()
+	if !ok {
+		d.log.WarnContext(ctx, "sibot: built without the admin UI; build web/ first (npm ci && npm run build) to get it")
+		ui = nil
+	}
 	srv := &http.Server{
 		Handler: admin.New(admin.Config{
-			Store: d.store, Manage: mg, Fleet: fl, Agent: d.agent, NewChat: d.newChat, Logger: d.log,
+			Store: d.store, Manage: mg, Fleet: fl, Agent: d.agent, NewChat: d.newChat, UI: ui, Logger: d.log,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       time.Minute,

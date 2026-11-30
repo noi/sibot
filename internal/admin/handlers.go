@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"time"
@@ -20,6 +21,7 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/slack/verify", s.verifySlack)
 
 	m.HandleFunc("GET /api/bots", s.listBots)
+	m.HandleFunc("GET /api/status", s.listStatus)
 	m.HandleFunc("POST /api/bots", s.createBot)
 	m.HandleFunc("GET /api/bots/{id}", s.getBot)
 	m.HandleFunc("PATCH /api/bots/{id}", s.updateBot)
@@ -45,9 +47,22 @@ func (s *Server) routes() {
 	m.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusNotFound, errorBody{"no such API endpoint"})
 	})
+	// Method-less, as "/api/" is: a "GET /" pattern would conflict with it.
+	ui := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = io.WriteString(w, "This sibot was built without the admin UI. Build it with `npm ci && npm run build` in web/, then build sibot again. The API is at /api/.\n")
+	}))
 	if s.cfg.UI != nil {
-		m.Handle("GET /", http.FileServerFS(s.cfg.UI))
+		ui = http.FileServerFS(s.cfg.UI)
 	}
+	m.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		ui.ServeHTTP(w, r)
+	})
 }
 
 type defaultsJSON struct {
@@ -157,6 +172,32 @@ func (s *Server) listBots(w http.ResponseWriter, r *http.Request) {
 	out := make([]botJSON, 0, len(bots))
 	for _, b := range bots {
 		out = append(out, s.botView(r.Context(), b))
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+type statusJSON struct {
+	ID            string `json:"id"`
+	Enabled       bool   `json:"enabled"`
+	Status        string `json:"status"`
+	StatusMessage string `json:"statusMessage,omitempty"`
+}
+
+// listStatus is the cheap poll: what the fleet says about each bot, with no
+// call to the Claude API (GET /api/bots makes several per bot).
+func (s *Server) listStatus(w http.ResponseWriter, r *http.Request) {
+	if !s.authorize(w, r, ActionRead) {
+		return
+	}
+	bots, err := s.cfg.Store.ListBots(r.Context())
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	out := make([]statusJSON, 0, len(bots))
+	for _, b := range bots {
+		st := s.cfg.Fleet.Status(b.ID)
+		out = append(out, statusJSON{ID: b.ID, Enabled: b.Enabled, Status: string(st.State), StatusMessage: st.Message})
 	}
 	writeJSON(w, http.StatusOK, out)
 }

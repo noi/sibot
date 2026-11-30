@@ -1,24 +1,20 @@
-import { mockResolver } from "@/lib/form"
+import { schemaResolver } from "@/lib/form"
 import { FileTextIcon, TriangleAlertIcon } from "lucide-react"
-import { useState } from "react"
 import { Controller, useForm, useWatch } from "react-hook-form"
-import { toast } from "sonner"
 import { z } from "zod"
 
 import { EmptyState, Field, Mono } from "@/components/app/common"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
-import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Textarea } from "@/components/ui/textarea"
 import { useI18n } from "@/i18n"
 import { formatDate, timeAgo } from "@/lib/sibot"
-import { actions } from "@/mock/store"
-import type { Bot } from "@/mock/types"
+import { actions, perform } from "@/api/store"
+import type { Bot, BotMemory } from "@/api/types"
 
 const MAX_INSTRUCTIONS = 4096
 
@@ -45,14 +41,11 @@ export function SharedMemoryWarning() {
   )
 }
 
-export function MemoryTab({ bot }: { bot: Bot }) {
-  const m = bot.memory
+export function MemoryTab({ bot, memory: m }: { bot: Bot; memory: BotMemory }) {
   const current: Values = { enabled: m.enabled, access: m.access, instructions: m.instructions }
-  const form = useForm<Values>({ resolver: mockResolver(schema), defaultValues: current })
+  const form = useForm<Values>({ resolver: schemaResolver(schema), defaultValues: current })
   const enabled = useWatch({ control: form.control, name: "enabled" })
   const instructions = useWatch({ control: form.control, name: "instructions" })
-  const [open, setOpen] = useState<string | null>(null)
-  const viewing = m.memories.find((x) => x.path === open)
   const { lang, t } = useI18n()
 
   return (
@@ -76,11 +69,12 @@ export function MemoryTab({ bot }: { bot: Bot }) {
         <CardContent>
           <form
             className="flex flex-col gap-4"
-            onSubmit={form.handleSubmit((v) => {
-              actions.updateMemory(bot.id, v)
-              form.reset(v)
-              toast.success(v.enabled ? t("Memory on for new sessions") : t("Memory off for new sessions"))
-            })}
+            onSubmit={form.handleSubmit((v) =>
+              perform(
+                () => actions.updateMemory(bot.id, v),
+                v.enabled ? t("Memory on for new sessions") : t("Memory off for new sessions"),
+              ),
+            )}
           >
             <label className="flex items-center gap-3 text-sm">
               <Controller
@@ -132,74 +126,44 @@ export function MemoryTab({ bot }: { bot: Bot }) {
         </CardContent>
       </Card>
 
-      <div className="grid gap-6 lg:grid-cols-3">
-        <Card className="min-w-0 lg:col-span-2">
-          <CardHeader>
-            <CardTitle>{t("Memories")}</CardTitle>
-            <CardDescription>{t("Written by the agent during sessions. Read-only here.")}</CardDescription>
-          </CardHeader>
-          <CardContent>
-            {m.memories.length === 0 ? (
-              <EmptyState icon={<FileTextIcon />} title={t("No memories yet")} />
-            ) : (
-              <div className="overflow-hidden rounded-lg border">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>{t("Path")}</TableHead>
-                      <TableHead>{t("Preview")}</TableHead>
-                      <TableHead>{t("Updated")}</TableHead>
+      <Card className="min-w-0">
+        <CardHeader>
+          <CardTitle>{t("Memories")}</CardTitle>
+          <CardDescription>{t("Written by the agent during sessions. Read-only here; open the store in the Console to read them.")}</CardDescription>
+        </CardHeader>
+        <CardContent>
+          {m.memories.length === 0 ? (
+            <EmptyState icon={<FileTextIcon />} title={t("No memories yet")} />
+          ) : (
+            <div className="overflow-hidden rounded-lg border">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{t("Path")}</TableHead>
+                    <TableHead>{t("Size")}</TableHead>
+                    <TableHead>{t("Updated")}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {m.memories.map((x) => (
+                    <TableRow key={x.path}>
+                      <TableCell>
+                        <Mono className="text-foreground">{x.path}</Mono>
+                      </TableCell>
+                      <TableCell className="text-muted-foreground text-xs tabular-nums">
+                        {t("{n} bytes", { n: x.size })}
+                      </TableCell>
+                      <TableCell className="text-xs" title={formatDate(x.updatedAt)}>
+                        {timeAgo(x.updatedAt)}
+                      </TableCell>
                     </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {m.memories.map((x) => (
-                      <TableRow key={x.path} className="cursor-pointer" onClick={() => setOpen(x.path)}>
-                        <TableCell>
-                          <Mono className="text-foreground">{x.path}</Mono>
-                        </TableCell>
-                        <TableCell className="text-muted-foreground max-w-56 truncate text-xs">
-                          {x.content.replace(/\s+/g, " ").slice(0, 80)}
-                        </TableCell>
-                        <TableCell className="text-xs">{timeAgo(x.updatedAt)}</TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              </div>
-            )}
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader>
-            <CardTitle>{t("Versions")}</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <ol className="flex flex-col gap-3 text-sm">
-              {m.versions.map((v) => (
-                <li key={v.version} className="flex gap-3">
-                  <Badge variant="outline">v{v.version}</Badge>
-                  <div>
-                    <div>{v.change}</div>
-                    <div className="text-muted-foreground text-xs">{formatDate(v.createdAt)}</div>
-                  </div>
-                </li>
-              ))}
-            </ol>
-          </CardContent>
-        </Card>
-      </div>
-
-      <Dialog open={!!viewing} onOpenChange={(o) => !o && setOpen(null)}>
-        <DialogContent className="sm:max-w-2xl">
-          <DialogHeader>
-            <DialogTitle className="font-mono">{viewing?.path}</DialogTitle>
-            <DialogDescription>{viewing && t("Updated {date}", { date: formatDate(viewing.updatedAt) })}</DialogDescription>
-          </DialogHeader>
-          <pre className="bg-muted max-h-96 overflow-auto rounded-lg p-4 font-mono text-xs whitespace-pre-wrap">
-            {viewing?.content}
-          </pre>
-        </DialogContent>
-      </Dialog>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+        </CardContent>
+      </Card>
     </div>
   )
 }

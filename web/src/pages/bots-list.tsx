@@ -8,8 +8,8 @@ import { columnHelper, type Columns } from "@/components/app/table-features"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { useI18n, type T } from "@/i18n"
-import { effectiveVersion, useDB } from "@/mock/store"
-import type { Bot } from "@/mock/types"
+import { effectiveVersion, useDB } from "@/api/store"
+import type { Bot } from "@/api/types"
 
 const h = columnHelper<Bot>()
 
@@ -20,17 +20,20 @@ function columns(t: T): Columns<Bot> {
       cell: (c) => (
         <div className="flex flex-col">
           <span className="font-medium">{c.getValue()}</span>
-          <span className="text-muted-foreground text-xs">{c.row.original.workspace.name}</span>
+          <span className="text-muted-foreground text-xs">{c.row.original.workspace?.name ?? "—"}</span>
         </div>
       ),
     }),
-    h.accessor((b) => effectiveVersion(b).model, {
+    h.accessor((b) => effectiveVersion(b)?.model ?? "", {
       id: "agent",
       header: t("Agent"),
       cell: (c) => {
         const b = c.row.original
         const v = effectiveVersion(b)
-        const net = b.environment.networking
+        const net = b.environment?.networking
+        if (!v || !net || !b.agent || !b.memory) {
+          return <span className="text-destructive text-xs">{b.complete ? t("Couldn't read from the API") : t("Setup unfinished")}</span>
+        }
         const hosts = net.allowedHosts.length
         const repos = b.repositories.length
         return (

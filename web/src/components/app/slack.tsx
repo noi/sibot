@@ -1,4 +1,4 @@
-import { mockResolver } from "@/lib/form"
+import { schemaResolver } from "@/lib/form"
 import { CircleCheckIcon, CircleXIcon, ExternalLinkIcon, KeyRoundIcon } from "lucide-react"
 import { useForm } from "react-hook-form"
 import { z } from "zod"
@@ -10,7 +10,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input"
 import { useI18n } from "@/i18n"
 import { formatDate, slackManifest } from "@/lib/sibot"
-import type { SlackCredentials } from "@/mock/types"
+import type { SlackCredentials } from "@/api/types"
 
 export function ManifestBox({ name, description }: { name: string; description: string }) {
   const json = JSON.stringify(slackManifest(name, description), null, 2)
@@ -77,7 +77,7 @@ export function TokenForm({
     ? tokenSchema.refine((v) => v.botToken && v.appToken, { path: ["appToken"], message: "Both tokens are required." })
     : tokenSchema.refine((v) => v.botToken || v.appToken, { path: ["appToken"], message: "Enter at least one token." })
   const { t } = useI18n()
-  const form = useForm<TokenValues>({ resolver: mockResolver(schema), defaultValues: { botToken: "", appToken: "" } })
+  const form = useForm<TokenValues>({ resolver: schemaResolver(schema), defaultValues: { botToken: "", appToken: "" } })
   const e = form.formState.errors
 
   const status = (set: boolean | undefined) =>

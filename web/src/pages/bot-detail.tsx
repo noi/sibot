@@ -1,4 +1,4 @@
-import { mockResolver } from "@/lib/form"
+import { schemaResolver } from "@/lib/form"
 import { CircleAlertIcon, PlayIcon, SquareIcon, Trash2Icon } from "lucide-react"
 import { useState, type ReactNode } from "react"
 import { useForm, useWatch } from "react-hook-form"
@@ -35,8 +35,8 @@ import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useI18n } from "@/i18n"
 import { consoleAgentUrl, formatDate, validateIdleArchive } from "@/lib/sibot"
-import { actions, effectiveVersion, latestVersion, useDB } from "@/mock/store"
-import type { AllowedChannel, AllowedUser, Bot } from "@/mock/types"
+import { actions, effectiveVersion, GITHUB, latestVersion, perform, useDB } from "@/api/store"
+import type { AllowedChannel, AllowedUser, Bot } from "@/api/types"
 
 const TABS = ["overview", "agent", "environment", "memory", "repositories", "access", "slack", "settings"] as const
 
@@ -46,6 +46,7 @@ export function BotDetailPage() {
   const [params, setParams] = useSearchParams()
   const { lang, t } = useI18n()
   const bot = db.bots.find((b) => b.id === id)
+  if (!bot && !db.loaded) return <p className="text-muted-foreground text-sm">{t("Loading…")}</p>
   if (!bot) {
     return (
       <EmptyState title={t("Bot not found")} action={<Link to="/bots">{t("Back to bots")}</Link>}>
@@ -74,7 +75,7 @@ export function BotDetailPage() {
         }
         description={
           <span className="flex flex-wrap items-center gap-x-3">
-            <span>{bot.workspace.name}</span>
+            <span>{bot.workspace?.name ?? t("No Slack app yet")}</span>
             <IdText id={bot.id} />
           </span>
         }
@@ -85,15 +86,17 @@ export function BotDetailPage() {
           <TabsTrigger value="overview">{t("Overview")}</TabsTrigger>
           <TabsTrigger value="agent">
             {t("Agent")}
-            {bot.agent.changedOutside && <CircleAlertIcon className="text-amber-600" />}
+            {(bot.agent?.changedOutside || bot.agent?.fixedOutdated) && <CircleAlertIcon className="text-amber-600" />}
           </TabsTrigger>
           <TabsTrigger value="environment">{t("Environment")}</TabsTrigger>
           <TabsTrigger value="memory">
-            {t("Memory")} <Badge variant="secondary">{bot.memory.enabled ? t("on") : t("off")}</Badge>
+            {t("Memory")} <Badge variant="secondary">{bot.memory?.enabled ? t("on") : t("off")}</Badge>
           </TabsTrigger>
-          <TabsTrigger value="repositories">
-            {t("Repositories")} <Badge variant="secondary">{bot.repositories.length}</Badge>
-          </TabsTrigger>
+          {GITHUB && (
+            <TabsTrigger value="repositories">
+              {t("Repositories")} <Badge variant="secondary">{bot.repositories.length}</Badge>
+            </TabsTrigger>
+          )}
           <TabsTrigger value="access">
             {t("Access")}
             {bot.channels.length === 0 && <CircleAlertIcon className="text-muted-foreground" />}
@@ -108,33 +111,48 @@ export function BotDetailPage() {
           <OverviewTab bot={bot} />
         </TabsContent>
         <TabsContent value="agent">
-          <AgentTab key={bot.agent.versions[0].version} bot={bot} />
+          {bot.agent?.versions.length ? (
+            <AgentTab key={bot.agent.versions[0].version} bot={bot} agent={bot.agent} />
+          ) : (
+            <Unavailable bot={bot} />
+          )}
         </TabsContent>
         <TabsContent value="environment">
-          <EnvironmentTab key={bot.environment.updatedAt} bot={bot} />
+          {bot.environment?.networking ? (
+            <EnvironmentTab
+              key={JSON.stringify(bot.environment.networking)}
+              bot={bot}
+              env={bot.environment}
+              current={bot.environment.networking}
+            />
+          ) : (
+            <Unavailable bot={bot} />
+          )}
         </TabsContent>
         <TabsContent value="memory">
-          <MemoryTab bot={bot} />
+          {bot.memory ? <MemoryTab key={JSON.stringify(bot.memory)} bot={bot} memory={bot.memory} /> : <Unavailable bot={bot} />}
         </TabsContent>
-        <TabsContent value="repositories">
-          <RepositoriesTab bot={bot} />
-        </TabsContent>
+        {GITHUB && (
+          <TabsContent value="repositories">
+            <RepositoriesTab bot={bot} />
+          </TabsContent>
+        )}
         <TabsContent value="access" className="flex flex-col gap-6">
           <ListCard<AllowedChannel>
             key={`c-${bot.id}`}
             title={t("Allowed channels")}
             description={t("The bot answers mentions only in these channels. A bot with no channels answers no one.")}
             initial={bot.channels}
-            onSave={(channels) => actions.updateBot(bot.id, { channels })}
-            render={(v, set) => <ChannelsEditor teamId={bot.workspace.teamId} value={v} onChange={set} />}
+            onSave={(channels) => actions.setChannels(bot.id, channels)}
+            render={(v, set) => <ChannelsEditor value={v} onChange={set} />}
           />
           <ListCard<AllowedUser>
             key={`u-${bot.id}`}
             title={t("Allowed users")}
             description={t("Leave empty to let everyone in the allowed channels talk to the bot.")}
             initial={bot.users}
-            onSave={(users) => actions.updateBot(bot.id, { users })}
-            render={(v, set) => <UsersEditor teamId={bot.workspace.teamId} value={v} onChange={set} />}
+            onSave={(users) => actions.setUsers(bot.id, users)}
+            render={(v, set) => <UsersEditor value={v} onChange={set} />}
           />
         </TabsContent>
         <TabsContent value="slack">
@@ -150,17 +168,51 @@ export function BotDetailPage() {
 
 function RunControls({ bot }: { bot: Bot }) {
   const { t } = useI18n()
-  const stopped = bot.status === "stopped"
+  const [busy, setBusy] = useState(false)
+  const stopped = !bot.enabled
   return (
     <Button
       variant="outline"
-      onClick={() => {
-        actions.updateBot(bot.id, { status: stopped ? "running" : "stopped", statusMessage: undefined })
-        toast.success(t(stopped ? "{name} started" : "{name} stopped", { name: bot.name }))
+      disabled={busy || (stopped && (!bot.complete || !bot.workspace))}
+      title={stopped && !bot.workspace ? t("Save the Slack tokens first") : undefined}
+      onClick={async () => {
+        setBusy(true)
+        await perform(
+          () => (stopped ? actions.startBot(bot.id) : actions.stopBot(bot.id)),
+          t(stopped ? "{name} started" : "{name} stopped", { name: bot.name }),
+        )
+        setBusy(false)
       }}
     >
       {stopped ? <PlayIcon /> : <SquareIcon />} {stopped ? t("Start") : t("Stop")}
     </Button>
+  )
+}
+
+// Unavailable stands in for a tab whose Claude resource is missing or
+// couldn't be read.
+function Unavailable({ bot }: { bot: Bot }) {
+  const { t } = useI18n()
+  return (
+    <Alert variant="destructive">
+      <CircleAlertIcon />
+      <AlertTitle>{bot.complete ? t("Couldn't read this from the API") : t("This bot's setup is unfinished")}</AlertTitle>
+      <AlertDescription>
+        {bot.problems.map((p) => (
+          <div key={p}>{p}</div>
+        ))}
+        {!bot.complete && (
+          <Button
+            variant="outline"
+            size="sm"
+            className="mt-2"
+            onClick={() => void perform(() => actions.repairBot(bot.id), t("Setup finished"))}
+          >
+            {t("Finish setup")}
+          </Button>
+        )}
+      </AlertDescription>
+    </Alert>
   )
 }
 
@@ -181,11 +233,12 @@ function OverviewTab({ bot }: { bot: Bot }) {
   const active = threads.filter((t) => t.status === "active").length
   const used = effectiveVersion(bot)
   const latest = latestVersion(bot)
-  const net = bot.environment.networking
-  const app = db.settings.githubApps.find((a) => a.appId === bot.githubAppId)
+  const net = bot.environment?.networking
+  const app = db.githubApps.find((a) => a.appId === bot.githubAppId)
 
   return (
     <div className="flex flex-col gap-6">
+      {bot.problems.length > 0 && <Unavailable bot={bot} />}
       {bot.status === "error" && (
         <Alert variant="destructive">
           <CircleAlertIcon />
@@ -244,33 +297,44 @@ function OverviewTab({ bot }: { bot: Bot }) {
             items={[
               [
                 t("Agent"),
-                <span key="v" className="flex flex-wrap items-center gap-1.5">
-                  <TabLink tab="agent">
-                    <Mono className="text-foreground">{used.model}</Mono>
-                  </TabLink>
-                  <Badge variant="outline">
-                    v{used.version}
-                    {bot.agent.pinnedVersion === null
-                      ? ` ${t("(latest)")}`
-                      : ` ${t("pinned, latest v{version}", { version: latest.version })}`}
-                  </Badge>
-                  <span className="text-muted-foreground text-xs">
-                    {t(used.tools.length === 1 ? "{n} tool" : "{n} tools", { n: used.tools.length })}
+                used && latest ? (
+                  <span key="v" className="flex flex-wrap items-center gap-1.5">
+                    <TabLink tab="agent">
+                      <Mono className="text-foreground">{used.model}</Mono>
+                    </TabLink>
+                    <Badge variant="outline">
+                      v{used.version}
+                      {bot.agent?.pinnedVersion === null
+                        ? ` ${t("(latest)")}`
+                        : ` ${t("pinned, latest v{version}", { version: latest.version })}`}
+                    </Badge>
+                    <span className="text-muted-foreground text-xs">
+                      {t(used.tools.length === 1 ? "{n} tool" : "{n} tools", { n: used.tools.length })}
+                    </span>
                   </span>
-                </span>,
+                ) : (
+                  "—"
+                ),
               ],
               [
                 t("Environment"),
-                <TabLink key="v" tab="environment">
-                  {net.type === "unrestricted"
-                    ? t("unrestricted networking")
-                    : t(net.allowedHosts.length === 1 ? "limited, {n} host" : "limited, {n} hosts", {
-                        n: net.allowedHosts.length,
-                      })}
-                </TabLink>,
+                net ? (
+                  <TabLink key="v" tab="environment">
+                    {net.type === "unrestricted"
+                      ? t("unrestricted networking")
+                      : t(net.allowedHosts.length === 1 ? "limited, {n} host" : "limited, {n} hosts", {
+                          n: net.allowedHosts.length,
+                        })}
+                  </TabLink>
+                ) : (
+                  "—"
+                ),
               ],
               [
                 t("Memory"),
+                !bot.memory ? (
+                  "—"
+                ) : (
                 <TabLink key="v" tab="memory">
                   {bot.memory.enabled
                     ? t(bot.memory.memories.length === 1 ? "on ({access}), {n} memory" : "on ({access}), {n} memories", {
@@ -278,9 +342,10 @@ function OverviewTab({ bot }: { bot: Bot }) {
                         n: bot.memory.memories.length,
                       })
                     : t("off")}
-                </TabLink>,
+                </TabLink>
+                ),
               ],
-              [
+              ...(!GITHUB ? [] : [[
                 t("Repositories"),
                 bot.repositories.length === 0
                   ? "—"
@@ -294,7 +359,7 @@ function OverviewTab({ bot }: { bot: Bot }) {
                         />
                       </div>
                     )),
-              ],
+              ] as [string, ReactNode]]),
               [t("Channels"), bot.channels.map((c) => `#${c.name}`).join(", ") || t("none (answers no one)")],
               [t("Users"), bot.users.map((u) => `@${u.name}`).join(", ") || t("everyone in allowed channels")],
               [t("Created"), formatDate(bot.createdAt)],
@@ -314,29 +379,41 @@ function OverviewTab({ bot }: { bot: Bot }) {
             items={[
               [
                 t("Agent"),
-                <span key="v" className="flex min-w-0 flex-col">
-                  <Mono className="text-foreground break-all">{bot.agent.name}</Mono>
-                  <span className="flex flex-wrap items-center gap-2">
-                    <IdText id={bot.agent.id} />
-                    <a href={consoleAgentUrl(bot.agent.id)} target="_blank" rel="noreferrer" className="text-xs underline">
-                      Console
-                    </a>
+                bot.agent ? (
+                  <span key="v" className="flex min-w-0 flex-col">
+                    <Mono className="text-foreground break-all">{bot.agent.name}</Mono>
+                    <span className="flex flex-wrap items-center gap-2">
+                      <IdText id={bot.agent.id} />
+                      <a href={consoleAgentUrl(bot.agent.id)} target="_blank" rel="noreferrer" className="text-xs underline">
+                        Console
+                      </a>
+                    </span>
                   </span>
-                </span>,
+                ) : (
+                  t("not made yet")
+                ),
               ],
               [
                 t("Environment"),
-                <span key="v" className="flex min-w-0 flex-col">
-                  <Mono className="text-foreground break-all">{bot.environment.name}</Mono>
-                  <IdText id={bot.environment.id} />
-                </span>,
+                bot.environment ? (
+                  <span key="v" className="flex min-w-0 flex-col">
+                    <Mono className="text-foreground break-all">{bot.environment.name}</Mono>
+                    <IdText id={bot.environment.id} />
+                  </span>
+                ) : (
+                  t("not made yet")
+                ),
               ],
               [
                 t("Memory store"),
-                <span key="v" className="flex min-w-0 flex-col">
-                  <Mono className="text-foreground break-all">{bot.memory.name}</Mono>
-                  <IdText id={bot.memory.id} />
-                </span>,
+                bot.memory ? (
+                  <span key="v" className="flex min-w-0 flex-col">
+                    <Mono className="text-foreground break-all">{bot.memory.name}</Mono>
+                    <IdText id={bot.memory.id} />
+                  </span>
+                ) : (
+                  t("not made yet")
+                ),
               ],
             ]}
           />
@@ -365,7 +442,7 @@ function ListCard<T>({
   title: string
   description: string
   initial: T[]
-  onSave: (v: T[]) => void
+  onSave: (v: T[]) => Promise<unknown>
   render: (v: T[], set: (v: T[]) => void) => ReactNode
 }) {
   const { t } = useI18n()
@@ -385,10 +462,7 @@ function ListCard<T>({
           </Button>
           <Button
             disabled={!dirty}
-            onClick={() => {
-              onSave(value)
-              toast.success(t("{title} saved", { title }))
-            }}
+            onClick={() => void perform(() => onSave(value), t("{title} saved", { title }))}
           >
             {t("Save")}
           </Button>
@@ -412,25 +486,17 @@ function SlackTab({ bot }: { bot: Bot }) {
           <CardContent>
             <TokenForm
               credentials={c}
-              onSave={(v) => {
-                actions.updateBot(bot.id, {
-                  status: bot.status === "error" ? "running" : bot.status,
-                  statusMessage: undefined,
-                  credentials: {
-                    botTokenSet: c.botTokenSet || !!v.botToken,
-                    appTokenSet: c.appTokenSet || !!v.appToken,
-                    updatedAt: new Date().toISOString(),
-                    authTest: c.authTest ? { ...c.authTest, ok: true, error: undefined } : null,
-                  },
-                })
-                toast.success(t("Tokens saved"), { description: t("auth.test ok (mock)") })
-              }}
+              requireBoth
+              onSave={(v) => perform(() => actions.setSlackTokens(bot.id, v), t("Tokens saved"))}
             />
           </CardContent>
         </Card>
         <AuthTestCard
           credentials={c}
-          onRetest={() => toast.info(c.authTest?.ok ? "auth.test: ok" : `auth.test: ${c.authTest?.error}`)}
+          onRetest={async () => {
+            const r = await perform(() => actions.testSlack(bot.id))
+            if (r) (r.ok ? toast.success : toast.error)(r.ok ? t("Slack accepts both tokens") : (r.error ?? ""))
+          }}
         />
       </div>
       <Card className="min-w-0">
@@ -458,7 +524,7 @@ function SettingsTab({ bot, globalIdle }: { bot: Bot; globalIdle: string }) {
   const navigate = useNavigate()
   const { lang, t } = useI18n()
   const form = useForm<z.infer<typeof settingsSchema>>({
-    resolver: mockResolver(settingsSchema),
+    resolver: schemaResolver(settingsSchema),
     defaultValues: { inherit: bot.threadIdleArchive === null, threadIdleArchive: bot.threadIdleArchive ?? globalIdle },
   })
   const inherit = useWatch({ control: form.control, name: "inherit" })
@@ -474,10 +540,9 @@ function SettingsTab({ bot, globalIdle }: { bot: Bot; globalIdle: string }) {
         <CardContent>
           <form
             className="flex flex-col gap-4"
-            onSubmit={form.handleSubmit((v) => {
-              actions.updateBot(bot.id, { threadIdleArchive: v.inherit ? null : v.threadIdleArchive })
-              toast.success(t("Settings saved"))
-            })}
+            onSubmit={form.handleSubmit((v) =>
+              perform(() => actions.updateBot(bot.id, { threadIdleArchive: v.inherit ? null : v.threadIdleArchive }), t("Settings saved")),
+            )}
           >
             <label className="flex items-center gap-3 text-sm">
               <Switch checked={inherit} onCheckedChange={(c) => form.setValue("inherit", c)} />
@@ -528,8 +593,8 @@ function SettingsTab({ bot, globalIdle }: { bot: Bot; globalIdle: string }) {
                     {lang === "ja" ? (
                       <>
                         <span>
-                          <Mono className="break-all">{bot.agent.name}</Mono> と{" "}
-                          <Mono className="break-all">{bot.environment.name}</Mono> をアーカイブします。
+                          <Mono className="break-all">sibot-agent-{bot.id}</Mono> と{" "}
+                          <Mono className="break-all">sibot-env-{bot.id}</Mono> をアーカイブします。
                         </span>
                         <span>
                           確認のため <strong>{bot.name}</strong> と入力してください。
@@ -538,8 +603,8 @@ function SettingsTab({ bot, globalIdle }: { bot: Bot; globalIdle: string }) {
                     ) : (
                       <>
                         <span>
-                          Archives <Mono className="break-all">{bot.agent.name}</Mono> and{" "}
-                          <Mono className="break-all">{bot.environment.name}</Mono>.
+                          Archives <Mono className="break-all">sibot-agent-{bot.id}</Mono> and{" "}
+                          <Mono className="break-all">sibot-env-{bot.id}</Mono>.
                         </span>
                         <span>
                           Type <strong>{bot.name}</strong> to confirm.
@@ -553,10 +618,10 @@ function SettingsTab({ bot, globalIdle }: { bot: Bot; globalIdle: string }) {
                 <Checkbox checked={deleteMemory} onCheckedChange={(c) => setDeleteMemory(c === true)} className="mt-0.5" />
                 <span>
                   {t(
-                    bot.memory.memories.length === 1
+                    bot.memory?.memories.length === 1
                       ? "Also delete the memory store and its {n} memory permanently. Otherwise it is archived and kept."
                       : "Also delete the memory store and its {n} memories permanently. Otherwise it is archived and kept.",
-                    { n: bot.memory.memories.length },
+                    { n: bot.memory?.memories.length ?? 0 },
                   )}
                 </span>
               </label>
@@ -566,8 +631,9 @@ function SettingsTab({ bot, globalIdle }: { bot: Bot; globalIdle: string }) {
                 <AlertDialogAction
                   variant="destructive"
                   disabled={confirm !== bot.name}
-                  onClick={() => {
-                    actions.deleteBot(bot.id)
+                  onClick={async () => {
+                    const done = await perform(() => actions.deleteBot(bot.id, deleteMemory).then(() => true))
+                    if (!done) return
                     toast.success(t("{name} deleted", { name: bot.name }), {
                       description: deleteMemory ? t("Memory store deleted.") : t("Memory store archived."),
                     })

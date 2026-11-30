@@ -1,4 +1,4 @@
-import { mockResolver } from "@/lib/form"
+import { schemaResolver } from "@/lib/form"
 import { ExternalLinkIcon, KeyRoundIcon, PlusIcon, RefreshCwIcon, Trash2Icon } from "lucide-react"
 import { useState } from "react"
 import { useForm } from "react-hook-form"
@@ -26,8 +26,8 @@ import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { useI18n } from "@/i18n"
 import { formatDate } from "@/lib/sibot"
-import { actions, botsUsingGitHubApp, useDB } from "@/mock/store"
-import type { GitHubApp } from "@/mock/types"
+import { actions, botsUsingGitHubApp, perform, useDB } from "@/api/store"
+import type { GitHubApp } from "@/api/types"
 
 const PEM_RE = /^-----BEGIN (RSA )?PRIVATE KEY-----[\s\S]+-----END (RSA )?PRIVATE KEY-----\s*$/
 
@@ -35,19 +35,6 @@ const pem = z
   .string()
   .trim()
   .regex(PEM_RE, "Paste the whole .pem file GitHub downloaded, including the BEGIN/END lines.")
-
-// What the mock pretends GitHub returns for a newly registered App.
-function fakeApp(appId: number): GitHubApp {
-  return {
-    appId,
-    slug: `sibot-app-${appId}`,
-    privateKeySet: true,
-    keyUpdatedAt: new Date().toISOString(),
-    installations: [
-      { id: 59000000 + (appId % 1000), account: "acme", accountType: "Organization", contents: "read", repositories: ["acme/web"] },
-    ],
-  }
-}
 
 function RegisterDialog({ existing }: { existing: number[] }) {
   const [open, setOpen] = useState(false)
@@ -60,7 +47,7 @@ function RegisterDialog({ existing }: { existing: number[] }) {
       .refine((v) => !existing.includes(Number(v)), "This App is already registered."),
     privateKey: pem,
   })
-  const form = useForm<z.infer<typeof schema>>({ resolver: mockResolver(schema), defaultValues: { appId: "", privateKey: "" } })
+  const form = useForm<z.infer<typeof schema>>({ resolver: schemaResolver(schema), defaultValues: { appId: "", privateKey: "" } })
   const e = form.formState.errors
   return (
     <Dialog
@@ -78,10 +65,12 @@ function RegisterDialog({ existing }: { existing: number[] }) {
       <DialogContent className="sm:max-w-xl">
         <form
           className="flex flex-col gap-4"
-          onSubmit={form.handleSubmit((v) => {
-            actions.addGitHubApp(fakeApp(Number(v.appId)))
-            toast.success(t("GitHub App registered"), { description: t("Found 1 installation (mock).") })
-            setOpen(false)
+          onSubmit={form.handleSubmit(async (v) => {
+            const app = await perform(
+              () => actions.addGitHubApp(Number(v.appId), v.privateKey),
+              (a) => t(a.installations.length === 1 ? "{slug}: {n} installation" : "{slug}: {n} installations", { slug: a.slug, n: a.installations.length }),
+            )
+            if (app) setOpen(false)
           })}
         >
           <DialogHeader>
@@ -153,7 +142,7 @@ function ReplaceKeyDialog({ app }: { app: GitHubApp }) {
   const [open, setOpen] = useState(false)
   const { t } = useI18n()
   const form = useForm<{ privateKey: string }>({
-    resolver: mockResolver(z.object({ privateKey: pem })),
+    resolver: schemaResolver(z.object({ privateKey: pem })),
     defaultValues: { privateKey: "" },
   })
   return (
@@ -172,8 +161,9 @@ function ReplaceKeyDialog({ app }: { app: GitHubApp }) {
       <DialogContent>
         <form
           className="flex flex-col gap-4"
-          onSubmit={form.handleSubmit(() => {
-            actions.updateGitHubApp(app.appId, { keyUpdatedAt: new Date().toISOString() })
+          onSubmit={form.handleSubmit(async (v) => {
+            const done = await perform(() => actions.replaceGitHubAppKey(app.appId, v.privateKey))
+            if (!done) return
             toast.success(t("Private key replaced"), { description: t("Delete the old key on GitHub.") })
             setOpen(false)
           })}
@@ -228,10 +218,7 @@ function RemoveAppButton({ app, usedBy }: { app: GitHubApp; usedBy: string[] }) 
           {!usedBy.length && (
             <AlertDialogAction
               variant="destructive"
-              onClick={() => {
-                actions.removeGitHubApp(app.appId)
-                toast.success(t("{slug} removed", { slug: app.slug }))
-              }}
+              onClick={() => void perform(() => actions.removeGitHubApp(app.appId), t("{slug} removed", { slug: app.slug }))}
             >
               {t("Remove")}
             </AlertDialogAction>
@@ -246,7 +233,6 @@ function AppBlock({ app }: { app: GitHubApp }) {
   const db = useDB()
   const { t } = useI18n()
   const bots = botsUsingGitHubApp(db, app.appId)
-  const repoCount = app.installations.reduce((n, i) => n + i.repositories.length, 0)
   const usage = (fullName: string) =>
     bots.filter((b) => b.repositories.some((r) => r.fullName === fullName))
   return (
@@ -270,6 +256,7 @@ function AppBlock({ app }: { app: GitHubApp }) {
               {app.keyUpdatedAt ? t("key set {date}", { date: formatDate(app.keyUpdatedAt) }) : t("key set")}
             </span>
           </div>
+          {app.error && <div className="text-destructive text-xs">{app.error}</div>}
         </div>
         <div className="text-muted-foreground text-xs">
           {t("Used by")}{" "}
@@ -316,14 +303,18 @@ function AppBlock({ app }: { app: GitHubApp }) {
           variant="outline"
           size="sm"
           onClick={() =>
-            toast.success(
-              t("{slug}: {installations}, {repositories} (mock)", {
-                slug: app.slug,
-                installations: t(app.installations.length === 1 ? "{n} installation" : "{n} installations", {
-                  n: app.installations.length,
-                }),
-                repositories: t(repoCount === 1 ? "{n} repository" : "{n} repositories", { n: repoCount }),
-              }),
+            void perform(
+              () => actions.checkGitHubApp(app.appId),
+              (a) => {
+                const repos = a.installations.reduce((n, i) => n + i.repositories.length, 0)
+                return t("{slug}: {installations}, {repositories}", {
+                  slug: a.slug,
+                  installations: t(a.installations.length === 1 ? "{n} installation" : "{n} installations", {
+                    n: a.installations.length,
+                  }),
+                  repositories: t(repos === 1 ? "{n} repository" : "{n} repositories", { n: repos }),
+                })
+              },
             )
           }
         >
@@ -343,7 +334,7 @@ function AppBlock({ app }: { app: GitHubApp }) {
 
 export function GitHubAppsCard() {
   const db = useDB()
-  const apps = db.settings.githubApps
+  const apps = db.githubApps
   const { t } = useI18n()
   return (
     <Card>

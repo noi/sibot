@@ -7,8 +7,6 @@ export const layout: Record<string, string> = {
   "Audit log": "監査ログ",
   "Audit log (coming soon)": "監査ログ（準備中）",
   soon: "準備中",
-  "Mock data · nothing is saved": "モックデータ・保存されません",
-  "validation off": "入力チェックなし",
   "Switch to light mode": "ライトモードに切り替え",
   "Switch to dark mode": "ダークモードに切り替え",
   Language: "言語",
@@ -16,5 +14,4 @@ export const layout: Record<string, string> = {
   "Role: admin (placeholder)": "ロール: admin（仮）",
   "Profile (coming soon)": "プロフィール（準備中）",
   "Sign out (coming soon)": "ログアウト（準備中）",
-  Mock: "モック",
 }

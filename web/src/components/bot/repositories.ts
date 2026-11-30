@@ -1,6 +1,6 @@
 import { z } from "zod"
 
-import type { Bot } from "@/mock/types"
+import type { Bot } from "@/api/types"
 
 const repositorySchema = z
   .object({

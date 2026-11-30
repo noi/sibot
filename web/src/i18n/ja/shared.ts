@@ -13,10 +13,7 @@ export const shared: Record<string, string> = {
   "Nothing here yet.": "まだ何もありません。",
 
   // allow-lists
-  "Nothing left to add": "追加できる項目はありません",
   Add: "追加",
-  "Choose a channel": "チャンネルを選択",
-  "Choose a user": "ユーザーを選択",
   "This bot answers no one": "このボットは誰にも応答しません",
   "No channel is allowed yet, so mentions are ignored everywhere. Add a channel to open the bot to it.":
     "許可チャンネルがまだないため、どこでメンションされても無視されます。チャンネルを追加すると、そのチャンネルでボットが使えるようになります。",
@@ -70,8 +67,6 @@ export const shared: Record<string, string> = {
 
   // github-apps-card
   "Register GitHub App": "GitHub App を登録",
-  "GitHub App registered": "GitHub App を登録しました",
-  "Found 1 installation (mock).": "インストールが 1 件見つかりました（モック）。",
   "Register a GitHub App": "GitHub App の登録",
   "One App per group of bots that may see the same repositories. A bot can only reach what its App is installed on.":
     "同じリポジトリを参照してよいボットのグループごとに App を 1 つ用意します。ボットがアクセスできるのは、その App がインストールされているリポジトリだけです。",
@@ -106,7 +101,6 @@ export const shared: Record<string, string> = {
   "contents: read and write": "contents: 読み書き",
   "contents: read": "contents: 読み取り",
   unused: "未使用",
-  "{slug}: {installations}, {repositories} (mock)": "{slug}: {installations}、{repositories}（モック）",
   "{n} installation": "インストール {n} 件",
   "{n} installations": "インストール {n} 件",
   "{n} repository": "リポジトリ {n} 件",
@@ -139,9 +133,44 @@ export const shared: Record<string, string> = {
   "Minimum 1m.": "最小 1m。",
   "Default model for new bots": "新しいボットのデフォルトモデル",
   "Save defaults": "デフォルトを保存",
-  Templates: "テンプレート",
-  "Import is not wired up in the mock": "モックではインポートは動作しません",
-  "Import agents/*.md…": "agents/*.md をインポート…",
-  "Export is not wired up in the mock": "モックではエクスポートは動作しません",
-  "Export all bots (.zip)": "全ボットをエクスポート（.zip）",
+
+  // admin API
+  starting: "起動中",
+  "Loading…": "読み込み中…",
+  "Can't reach sibot: {error}": "sibot に接続できません: {error}",
+  "No login yet · loopback only": "ログインなし · ループバックのみ",
+  "Couldn't read from the API": "API から読み込めませんでした",
+  "Couldn't read this from the API": "API から読み込めませんでした",
+  "Setup unfinished": "作成が完了していません",
+  "This bot's setup is unfinished": "このボットの作成は完了していません",
+  "Finish setup": "作成を完了する",
+  "Setup finished": "作成を完了しました",
+  "not made yet": "まだ作成されていません",
+  "No Slack app yet": "Slack アプリ未設定",
+  "Save the Slack tokens first": "先に Slack のトークンを保存してください",
+  "Slack accepts both tokens": "Slack は両方のトークンを受け付けました",
+  "Slack rejected the tokens": "Slack がトークンを受け付けませんでした",
+  "Tokens ok": "トークンを確認しました",
+  App: "アプリ",
+  "Channel ID": "チャンネル ID",
+  "User ID": "ユーザー ID",
+  "name (optional)": "名前（任意）",
+  "A channel ID starts with C (or G) and has only uppercase letters and digits.":
+    "チャンネル ID は C（または G）で始まり、英大文字と数字だけでできています。",
+  "A user ID starts with U (or W) and has only uppercase letters and digits.":
+    "ユーザー ID は U（または W）で始まり、英大文字と数字だけでできています。",
+  "Made outside sibot": "sibot の外で作成",
+  "This bot's part. sibot adds its fixed part after it; see below.":
+    "このボット固有の部分です。sibot が後ろに固定部分を付けます（下を参照）。",
+  "sibot's fixed part (v{version}, read-only)": "sibot の固定部分（v{version}、読み取り専用）",
+  "sibot's fixed part is newer than v{version}'s": "sibot の固定部分が v{version} のものより新しくなっています",
+  "Saving makes a new version with the current fixed part. Until then, new sessions keep the old one.":
+    "保存すると、今の固定部分で新しいバージョンが作られます。それまでは新しいセッションも古い固定部分のままです。",
+  Size: "サイズ",
+  "{n} bytes": "{n} バイト",
+  "Written by the agent during sessions. Read-only here; open the store in the Console to read them.":
+    "セッション中にエージェントが書き込みます。ここでは一覧のみで、中身は Console のメモリストアで読めます。",
+  "{slug}: {n} installation": "{slug}: インストール {n} 件",
+  "{slug}: {n} installations": "{slug}: インストール {n} 件",
+  "{slug}: {installations}, {repositories}": "{slug}: {installations}、{repositories}",
 }

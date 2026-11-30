@@ -31,6 +31,7 @@ The depguard rules in `.golangci.yml` enforce the import restrictions, including
 ## Running sibot
 
 ```sh
+(cd web && npm ci && npm run build)                         # the admin UI, embedded by go build
 go run ./cmd/sibot keygen -o ~/.config/sibot/master.key   # once; see Master key
 export ANTHROPIC_API_KEY=sk-ant-... SIBOT_MASTER_KEY_FILE=~/.config/sibot/master.key
 go run ./cmd/sibot run          # admin UI on http://127.0.0.1:8484
@@ -50,7 +51,8 @@ JSON over HTTP under `/api/` (`internal/admin`), used by the admin UI. Changes m
 
 | | |
 | --- | --- |
-| `GET /api/bots`, `POST /api/bots` | list bots; create one (tokens are checked before anything is made) |
+| `GET /api/bots`, `POST /api/bots` | list bots (asks the Claude API about each); create one (tokens are checked before anything is made) |
+| `GET /api/status` | each bot's running state alone, for polling |
 | `GET`, `PATCH`, `DELETE /api/bots/{id}` | read, rename or set the idle archive, delete (`?deleteMemory=true` also deletes the memory store) |
 | `POST /api/bots/{id}/start`, `/stop`, `/repair` | run or stop the bot; finish its Claude resources |
 | `PUT /api/bots/{id}/slack`, `POST …/slack/test` | replace the tokens (the bot reconnects); check the saved ones |
@@ -137,4 +139,7 @@ The bot answers only mentions in channels, in a thread too, and doesn't answer D
 ```sh
 go test ./...
 golangci-lint run
+(cd web && npm run typecheck && npm run lint && npm run build)
 ```
+
+For UI work, run `sibot run` and `npm run dev` in `web/`; Vite proxies `/api` to it.

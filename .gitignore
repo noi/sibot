@@ -10,8 +10,8 @@ coverage.*
 go.work
 go.work.sum
 vendor/
-bin/
-dist/
+/bin/
+/dist/
 
 # sibot local state (SQLite, its WAL files and the process lock)
 sibot.db
@@ -31,4 +31,5 @@ CLAUDE.local.md
 
 # Admin UI (web/)
 web/node_modules/
-web/dist/
+web/dist/*
+!web/dist/.gitkeep

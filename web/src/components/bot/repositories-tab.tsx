@@ -1,5 +1,5 @@
 import { FolderGit2Icon, GitBranchIcon, PlusIcon, TriangleAlertIcon, XIcon } from "lucide-react"
-import { mockResolver } from "@/lib/form"
+import { schemaResolver } from "@/lib/form"
 import { Controller, useFieldArray, useForm, useWatch, type UseFormReturn } from "react-hook-form"
 import { Link } from "react-router"
 import { toast } from "sonner"
@@ -20,8 +20,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { useI18n } from "@/i18n"
-import { actions, useDB } from "@/mock/store"
-import type { Bot, RepoPermission } from "@/mock/types"
+import { actions, perform, useDB } from "@/api/store"
+import type { Bot, RepoPermission } from "@/api/types"
 
 const warn = "border-amber-500/50 text-amber-800 dark:text-amber-300 [&>svg]:text-amber-600"
 const warnText = "text-amber-800/90 dark:text-amber-300/90"
@@ -63,14 +63,15 @@ export function SharedRepositoryWarning({ anyWrite }: { anyWrite: boolean }) {
 
 export function RepositoriesTab({ bot }: { bot: Bot }) {
   const current = repositoriesFromBot(bot)
-  const form = useForm<RepositoriesValues>({ resolver: mockResolver(repositoriesSchema), defaultValues: current })
+  const form = useForm<RepositoriesValues>({ resolver: schemaResolver(repositoriesSchema), defaultValues: current })
   const { t } = useI18n()
   return (
     <form
       className="flex flex-col gap-6"
-      onSubmit={form.handleSubmit((v) => {
-        actions.updateBot(bot.id, repositoriesToBot(v))
-        form.reset(v)
+      onSubmit={form.handleSubmit(async (v) => {
+        const saved = await perform(() => actions.setRepositories(bot.id, repositoriesToBot(v)))
+        if (!saved) return
+        form.reset(repositoriesFromBot(saved))
         toast.success(t("Repositories saved"), { description: t("New sessions clone them.") })
       })}
     >
@@ -90,7 +91,7 @@ export function RepositoriesTab({ bot }: { bot: Bot }) {
 function RepositoriesCard({ form }: { form: UseFormReturn<RepositoriesValues> }) {
   const db = useDB()
   const { lang, t } = useI18n()
-  const apps = db.settings.githubApps
+  const apps = db.githubApps
   const { control, register, formState, setValue } = form
   const repos = useFieldArray({ control, name: "repositories", keyName: "key" })
   const values = useWatch({ control, name: "repositories" })

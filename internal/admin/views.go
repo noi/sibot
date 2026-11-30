@@ -113,7 +113,6 @@ type botJSON struct {
 	Memory        *memoryJSON      `json:"memory"`
 	Channels      []channelJSON    `json:"channels"`
 	Users         []userJSON       `json:"users"`
-	GitHubAppID   *int64           `json:"githubAppId"`
 	Repositories  []repositoryJSON `json:"repositories"`
 	// ThreadIdleArchive is null when the bot inherits the global default.
 	ThreadIdleArchive *string         `json:"threadIdleArchive"`
@@ -165,10 +164,6 @@ func (s *Server) botView(ctx context.Context, b store.Bot) botJSON {
 		}
 	} else {
 		problem("channels", err)
-	}
-	if b.GitHubAppID != 0 {
-		id := b.GitHubAppID
-		v.GitHubAppID = &id
 	}
 	if rs, err := s.cfg.Store.ListRepositories(ctx, b.ID); err == nil {
 		for _, r := range rs {

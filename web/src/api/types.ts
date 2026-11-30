@@ -105,7 +105,7 @@ export interface BotMemory {
 export type RepoPermission = "read" | "write"
 
 // A github_repository session resource. sibot mints its authorization_token
-// from the bot's GitHub App per session, scoped to this repository and
+// from its GitHub App per session, scoped to this repository and
 // permission.
 export interface RepositoryBinding {
   id: string
@@ -135,9 +135,6 @@ export interface Bot {
   agent: BotAgent | null
   environment: BotEnvironment | null
   memory: BotMemory | null
-  // At most one App per bot, so what a bot can reach is bounded by that App's
-  // installations on GitHub. null when the bot binds no repositories.
-  githubAppId: number | null
   repositories: RepositoryBinding[]
   channels: AllowedChannel[]
   users: AllowedUser[]

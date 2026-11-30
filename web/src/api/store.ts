@@ -26,7 +26,8 @@ export interface DB {
   threads: Thread[]
   settings: GlobalSettings
   defaults: Defaults | null
-  githubApps: GitHubApp[]
+  // null until an admin registers sibot's one App.
+  githubApp: GitHubApp | null
 }
 
 let db: DB = {
@@ -36,7 +37,7 @@ let db: DB = {
   threads: [],
   settings: { threadIdleArchive: "72h", defaultModel: "" },
   defaults: null,
-  githubApps: [],
+  githubApp: null,
 }
 
 const listeners = new Set<() => void>()
@@ -135,12 +136,12 @@ let reloading: Promise<void> | null = null
 export function reload(): Promise<void> {
   reloading ??= (async () => {
     try {
-      const [bots, threads, settings, defaults, githubApps] = await Promise.all([
+      const [bots, threads, settings, defaults, githubApp] = await Promise.all([
         request<Bot[]>("GET", "bots"),
         request<ThreadJSON[]>("GET", "threads"),
         request<GlobalSettings>("GET", "settings"),
         request<Defaults>("GET", "defaults"),
-        request<GitHubApp[]>("GET", "github/apps"),
+        request<GitHubApp | null>("GET", "github/app"),
       ])
       const bs = bots
       update((d) => ({
@@ -151,7 +152,7 @@ export function reload(): Promise<void> {
         threads: threads.map((t) => toThread(t, bs)),
         settings,
         defaults,
-        githubApps,
+        githubApp,
       }))
     } catch (e) {
       update((d) => ({ ...d, loaded: true, error: e instanceof Error ? e.message : String(e) }))
@@ -283,36 +284,40 @@ export const actions = {
     return settings
   },
 
-  async setRepositories(id: string, p: { githubAppId: number | null; repositories: RepositoryBinding[] }) {
+  async setRepositories(id: string, p: { repositories: RepositoryBinding[] }) {
     return putBot(await request<Bot>("PUT", bot(id, "/repositories"), p))
   },
 
-  async addGitHubApp(appId: number, privateKey: string) {
-    const app = await request<GitHubApp>("POST", "github/apps", { appId, privateKey })
-    update((d) => ({ ...d, githubApps: [...d.githubApps.filter((a) => a.appId !== app.appId), app] }))
-    return app
+  // Registers the App, or replaces it with another one or the same one under
+  // a new key.
+  async saveGitHubApp(appId: number, privateKey: string) {
+    const githubApp = await request<GitHubApp>("PUT", "github/app", { appId, privateKey })
+    update((d) => ({ ...d, githubApp }))
+    return githubApp
   },
 
-  async replaceGitHubAppKey(appId: number, privateKey: string) {
-    const app = await request<GitHubApp>("PUT", `github/apps/${appId}/key`, { privateKey })
-    update((d) => ({ ...d, githubApps: d.githubApps.map((a) => (a.appId === appId ? app : a)) }))
-    return app
+  async replaceGitHubAppKey(privateKey: string) {
+    const githubApp = await request<GitHubApp>("PUT", "github/app/key", { privateKey })
+    update((d) => ({ ...d, githubApp }))
+    return githubApp
   },
 
-  async checkGitHubApp(appId: number) {
-    const app = await request<GitHubApp>("GET", `github/apps/${appId}`)
-    update((d) => ({ ...d, githubApps: d.githubApps.map((a) => (a.appId === appId ? app : a)) }))
-    return app
+  async checkGitHubApp() {
+    const githubApp = await request<GitHubApp | null>("GET", "github/app")
+    update((d) => ({ ...d, githubApp }))
+    return githubApp
   },
 
-  async removeGitHubApp(appId: number) {
-    await request<void>("DELETE", `github/apps/${appId}`)
-    update((d) => ({ ...d, githubApps: d.githubApps.filter((a) => a.appId !== appId) }))
+  async removeGitHubApp() {
+    await request<void>("DELETE", "github/app")
+    update((d) => ({ ...d, githubApp: null }))
   },
 }
 
-export function botsUsingGitHubApp(d: DB, appId: number) {
-  return d.bots.filter((b) => b.githubAppId === appId)
+// The bots whose repositories go through the GitHub App; while there are
+// any, the App can't be removed or replaced by another.
+export function botsWithRepositories(d: DB) {
+  return d.bots.filter((b) => b.repositories.length > 0)
 }
 
 export function latestVersion(b: Bot): AgentVersion | undefined {

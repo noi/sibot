@@ -54,16 +54,16 @@ const (
 	ActionEditMemory       Action = "memory.edit"
 	ActionArchiveThread    Action = "thread.archive"
 	ActionEditSettings     Action = "settings.edit"
-	ActionEditGitHubApps   Action = "github.apps"
+	ActionEditGitHubApp    Action = "github.app"
 	ActionEditRepositories Action = "bot.repositories"
 )
 
 // AdminOnly are the actions only an admin will be allowed once there are
 // roles: they widen what a bot can reach, or destroy what can't be restored.
 var AdminOnly = map[Action]bool{
-	ActionSetNetworking:  true,
-	ActionDeleteMemory:   true,
-	ActionEditGitHubApps: true,
+	ActionSetNetworking: true,
+	ActionDeleteMemory:  true,
+	ActionEditGitHubApp: true,
 }
 
 type Config struct {

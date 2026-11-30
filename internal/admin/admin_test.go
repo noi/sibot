@@ -411,42 +411,63 @@ func TestGitHub(t *testing.T) {
 	h.gh.AddApp(42, "sibot-acme", []byte(key),
 		repo.Installation{ID: 7, Account: "acme", AccountType: "Organization", Contents: repo.Write, Repositories: []string{"acme/web"}})
 
-	if code, body := h.do("POST", "/api/github/apps", map[string]any{"appId": 42, "privateKey": "nope"}); code != http.StatusBadRequest {
+	if code, body := h.do("GET", "/api/github/app", nil); code != http.StatusOK || strings.TrimSpace(body) != "null" {
+		t.Errorf("no App: %d %s", code, body)
+	}
+	id := h.create("alpha")
+	repos := map[string]any{"repositories": []map[string]any{
+		{"id": "r1", "fullName": "acme/web", "installationId": 7, "permission": "write", "checkout": map[string]string{"type": "branch", "name": "main"}, "mountPath": ""},
+	}}
+	if code, body := h.do("PUT", "/api/bots/"+id+"/repositories", repos); code != http.StatusBadRequest {
+		t.Errorf("repositories without an App: %d %s", code, body)
+	}
+	if code, body := h.do("PUT", "/api/github/app/key", map[string]any{"privateKey": key}); code != http.StatusNotFound {
+		t.Errorf("replace the key of no App: %d %s", code, body)
+	}
+
+	if code, body := h.do("PUT", "/api/github/app", map[string]any{"appId": 42, "privateKey": "nope"}); code != http.StatusBadRequest {
 		t.Errorf("not a key: %d %s", code, body)
 	}
-	if code, body := h.do("POST", "/api/github/apps", map[string]any{"appId": 42, "privateKey": testKey(t)}); code != http.StatusBadRequest {
+	if code, body := h.do("PUT", "/api/github/app", map[string]any{"appId": 42, "privateKey": testKey(t)}); code != http.StatusBadRequest {
 		t.Errorf("another App's key: %d %s", code, body)
 	}
-	code, body := h.do("POST", "/api/github/apps", map[string]any{"appId": 42, "privateKey": key})
-	if code != http.StatusCreated || !strings.Contains(body, `"repositories":["acme/web"]`) || strings.Contains(body, "PRIVATE KEY") {
+	code, body := h.do("PUT", "/api/github/app", map[string]any{"appId": 42, "privateKey": key})
+	if code != http.StatusOK || !strings.Contains(body, `"repositories":["acme/web"]`) || strings.Contains(body, "PRIVATE KEY") {
 		t.Fatalf("register: %d %s", code, body)
 	}
-	if code, _ := h.do("POST", "/api/github/apps", map[string]any{"appId": 42, "privateKey": key}); code != http.StatusBadRequest {
-		t.Errorf("register twice: %d", code)
-	}
-	if code, body := h.do("PUT", "/api/github/apps/42/key", map[string]any{"privateKey": key}); code != http.StatusOK {
+	if code, body := h.do("PUT", "/api/github/app/key", map[string]any{"privateKey": key}); code != http.StatusOK {
 		t.Errorf("replace key: %d %s", code, body)
 	}
 
-	id := h.create("alpha")
-	repos := map[string]any{"githubAppId": 42, "repositories": []map[string]any{
-		{"id": "r1", "fullName": "acme/web", "installationId": 7, "permission": "write", "checkout": map[string]string{"type": "branch", "name": "main"}, "mountPath": ""},
-	}}
 	code, body = h.do("PUT", "/api/bots/"+id+"/repositories", repos)
-	if code != http.StatusOK || !strings.Contains(body, `"githubAppId":42`) || !strings.Contains(body, `"name":"main"`) {
+	if code != http.StatusOK || !strings.Contains(body, `"fullName":"acme/web"`) || !strings.Contains(body, `"name":"main"`) {
 		t.Fatalf("set repositories: %d %s", code, body)
 	}
-	bad := map[string]any{"githubAppId": 42, "repositories": []map[string]any{
+	bad := map[string]any{"repositories": []map[string]any{
 		{"id": "r1", "fullName": "acme/private", "installationId": 7, "permission": "read", "checkout": nil, "mountPath": ""},
 	}}
 	if code, body := h.do("PUT", "/api/bots/"+id+"/repositories", bad); code != http.StatusBadRequest {
 		t.Errorf("repository the App can't reach: %d %s", code, body)
 	}
-	if code, body := h.do("DELETE", "/api/github/apps/42", nil); code != http.StatusConflict {
+	other := testKey(t)
+	h.gh.AddApp(43, "sibot-other", []byte(other))
+	if code, body := h.do("PUT", "/api/github/app", map[string]any{"appId": 43, "privateKey": other}); code != http.StatusConflict {
+		t.Errorf("replace an App in use: %d %s", code, body)
+	}
+	if code, body := h.do("DELETE", "/api/github/app", nil); code != http.StatusConflict {
 		t.Errorf("remove an App in use: %d %s", code, body)
 	}
-	_, body = h.do("GET", "/api/github/apps", nil)
-	if !strings.Contains(body, `"slug":"sibot-acme"`) {
-		t.Errorf("list: %s", body)
+	if _, body := h.do("GET", "/api/github/app", nil); !strings.Contains(body, `"slug":"sibot-acme"`) {
+		t.Errorf("get: %s", body)
+	}
+
+	if code, body := h.do("PUT", "/api/bots/"+id+"/repositories", map[string]any{"repositories": []any{}}); code != http.StatusOK {
+		t.Fatalf("clear repositories: %d %s", code, body)
+	}
+	if code, body := h.do("PUT", "/api/github/app", map[string]any{"appId": 43, "privateKey": other}); code != http.StatusOK || !strings.Contains(body, `"slug":"sibot-other"`) {
+		t.Errorf("replace an unused App: %d %s", code, body)
+	}
+	if code, body := h.do("DELETE", "/api/github/app", nil); code != http.StatusNoContent {
+		t.Errorf("remove: %d %s", code, body)
 	}
 }

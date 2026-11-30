@@ -1,6 +1,6 @@
 // Package repos lets bots mount GitHub repositories in their sessions
-// through a GitHub App: it registers Apps, checks a bot's repositories
-// against what its App is installed on, and hands each session tokens that
+// through sibot's GitHub App: it registers the App, checks a bot's
+// repositories against what the App is installed on, and hands each session tokens that
 // reach only one repository each, with the permission the bot was given,
 // renewing them on the running session.
 package repos
@@ -22,14 +22,12 @@ import (
 
 // Store is the part of *store.Store repos uses.
 type Store interface {
-	GetBot(ctx context.Context, id string) (store.Bot, error)
 	ListRepositories(ctx context.Context, botID string) ([]store.Repository, error)
-	SetRepositories(ctx context.Context, botID string, appID int64, repos []store.Repository) error
+	SetRepositories(ctx context.Context, botID string, repos []store.Repository) error
 	SaveGitHubApp(ctx context.Context, app store.GitHubApp, privateKey []byte) error
-	GetGitHubApp(ctx context.Context, appID int64) (store.GitHubApp, error)
-	ListGitHubApps(ctx context.Context) ([]store.GitHubApp, error)
-	GetGitHubAppKey(ctx context.Context, appID int64) ([]byte, error)
-	DeleteGitHubApp(ctx context.Context, appID int64) error
+	GetGitHubApp(ctx context.Context) (store.GitHubApp, error)
+	GetGitHubAppKey(ctx context.Context) (int64, []byte, error)
+	DeleteGitHubApp(ctx context.Context) error
 }
 
 var _ Store = (*store.Store)(nil)
@@ -58,7 +56,7 @@ func New(st Store, gh repo.Client, ag agent.Client, log *slog.Logger) *Service {
 	return &Service{store: st, gh: gh, agent: ag, log: log}
 }
 
-// App is a registered App with what GitHub says about it now.
+// App is the registered App with what GitHub says about it now.
 type App struct {
 	store.GitHubApp
 	Installations []repo.Installation
@@ -66,17 +64,18 @@ type App struct {
 	Error string
 }
 
-func (s *Service) creds(ctx context.Context, appID int64) (repo.Credentials, error) {
-	key, err := s.store.GetGitHubAppKey(ctx, appID)
+func (s *Service) creds(ctx context.Context) (repo.Credentials, error) {
+	id, key, err := s.store.GetGitHubAppKey(ctx)
 	if err != nil {
 		return repo.Credentials{}, err
 	}
-	return repo.Credentials{AppID: appID, PrivateKey: key}, nil
+	return repo.Credentials{AppID: id, PrivateKey: key}, nil
 }
 
-// AddApp registers an App, or replaces its key, after GitHub accepts the key
-// for that App.
-func (s *Service) AddApp(ctx context.Context, appID int64, privateKey []byte) (App, error) {
+// SaveApp registers the App, replaces its key, or replaces it with another
+// App, after GitHub accepts the key for that App. Another App is refused with
+// store.ErrInUse while a bot has repositories.
+func (s *Service) SaveApp(ctx context.Context, appID int64, privateKey []byte) (App, error) {
 	if appID <= 0 {
 		return App{}, fmt.Errorf("%w: App ID %d", ErrInvalid, appID)
 	}
@@ -94,17 +93,18 @@ func (s *Service) AddApp(ctx context.Context, appID int64, privateKey []byte) (A
 	if err := s.store.SaveGitHubApp(ctx, store.GitHubApp{AppID: appID, Slug: a.Slug}, privateKey); err != nil {
 		return App{}, err
 	}
-	return s.App(ctx, appID)
+	return s.App(ctx)
 }
 
 // App reads the App's installations from GitHub; a failure is in App.Error.
-func (s *Service) App(ctx context.Context, appID int64) (App, error) {
-	a, err := s.store.GetGitHubApp(ctx, appID)
+// It returns store.ErrNotFound when no App is registered.
+func (s *Service) App(ctx context.Context) (App, error) {
+	a, err := s.store.GetGitHubApp(ctx)
 	if err != nil {
 		return App{}, err
 	}
 	out := App{GitHubApp: a, Installations: []repo.Installation{}}
-	cr, err := s.creds(ctx, appID)
+	cr, err := s.creds(ctx)
 	if err == nil {
 		out.Installations, err = s.gh.ListInstallations(ctx, cr)
 	}
@@ -114,25 +114,10 @@ func (s *Service) App(ctx context.Context, appID int64) (App, error) {
 	return out, nil
 }
 
-func (s *Service) Apps(ctx context.Context) ([]App, error) {
-	apps, err := s.store.ListGitHubApps(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]App, 0, len(apps))
-	for _, a := range apps {
-		v, err := s.App(ctx, a.AppID)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, v)
-	}
-	return out, nil
-}
-
-// RemoveApp forgets the App and its key; store.ErrInUse while a bot uses it.
-func (s *Service) RemoveApp(ctx context.Context, appID int64) error {
-	return s.store.DeleteGitHubApp(ctx, appID)
+// RemoveApp forgets the App and its key; store.ErrInUse while a bot has
+// repositories.
+func (s *Service) RemoveApp(ctx context.Context) error {
+	return s.store.DeleteGitHubApp(ctx)
 }
 
 var (
@@ -143,19 +128,16 @@ var (
 // SetRepositories replaces the bot's repositories after checking each
 // against the App's installations as GitHub reports them now: the App must
 // be installed on it, and allowed the permission asked for.
-func (s *Service) SetRepositories(ctx context.Context, botID string, appID int64, rs []store.Repository) error {
+func (s *Service) SetRepositories(ctx context.Context, botID string, rs []store.Repository) error {
 	if len(rs) == 0 {
-		return s.store.SetRepositories(ctx, botID, 0, nil)
+		return s.store.SetRepositories(ctx, botID, nil)
 	}
 	if len(rs) > maxRepos {
 		return fmt.Errorf("%w: at most %d repositories", ErrInvalid, maxRepos)
 	}
-	if appID == 0 {
-		return fmt.Errorf("%w: repositories need a GitHub App", ErrInvalid)
-	}
-	app, err := s.App(ctx, appID)
+	app, err := s.App(ctx)
 	if errors.Is(err, store.ErrNotFound) {
-		return fmt.Errorf("%w: GitHub App %d isn't registered", ErrInvalid, appID)
+		return fmt.Errorf("%w: repositories need the GitHub App, and none is registered", ErrInvalid)
 	}
 	if err != nil {
 		return err
@@ -196,7 +178,7 @@ func (s *Service) SetRepositories(ctx context.Context, botID string, appID int64
 			return fmt.Errorf("%w: %s has no ID", ErrInvalid, r.FullName)
 		}
 	}
-	return s.store.SetRepositories(ctx, botID, appID, rs)
+	return s.store.SetRepositories(ctx, botID, rs)
 }
 
 // ForBot is what the bot with botID uses to mount its repositories.
@@ -214,15 +196,11 @@ type BotRepos struct {
 }
 
 func (b *BotRepos) bindings(ctx context.Context) ([]store.Repository, repo.Credentials, error) {
-	bot, err := b.s.store.GetBot(ctx, b.botID)
-	if err != nil || bot.GitHubAppID == 0 {
-		return nil, repo.Credentials{}, err
-	}
 	rs, err := b.s.store.ListRepositories(ctx, b.botID)
 	if err != nil || len(rs) == 0 {
 		return nil, repo.Credentials{}, err
 	}
-	cr, err := b.s.creds(ctx, bot.GitHubAppID)
+	cr, err := b.s.creds(ctx)
 	return rs, cr, err
 }
 

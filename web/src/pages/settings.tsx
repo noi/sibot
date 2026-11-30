@@ -3,7 +3,7 @@ import { Controller, useForm } from "react-hook-form"
 import { z } from "zod"
 
 import { Field, Mono, PageHeader } from "@/components/app/common"
-import { GitHubAppsCard } from "@/components/app/github-apps-card"
+import { GitHubAppCard } from "@/components/app/github-app-card"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
@@ -29,7 +29,7 @@ export function SettingsPage() {
       <PageHeader title={t("Settings")} description={t("Global defaults. Each bot can override them on its Settings tab.")} />
       <div className="flex max-w-3xl flex-col gap-6">
         {db.loaded && <DefaultsCard key={JSON.stringify(db.settings)} settings={db.settings} />}
-        <GitHubAppsCard />
+        <GitHubAppCard />
       </div>
     </>
   )

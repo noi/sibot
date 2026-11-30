@@ -26,7 +26,7 @@ internal/client/chat/   chat interface and types
 internal/client/repo/   code host interface (GitHub Apps, installation tokens)
   github/               implementation, net/http and a hand-signed JWT
   fake/
-internal/repos/         GitHub Apps and the repositories each bot mounts; mints and renews their tokens
+internal/repos/         the GitHub App and the repositories each bot mounts; mints and renews their tokens
 web/                    the admin UI (React)
 ```
 
@@ -65,10 +65,10 @@ JSON over HTTP under `/api/` (`internal/admin`), used by the admin UI. Changes m
 | `PUT /api/bots/{id}/environment/networking`, `PUT …/memory` | network settings; memory on/off, access and instructions |
 | `GET /api/threads`, `POST /api/threads/{session}/archive` | sessions by thread, newest first (`?botId=`, `?limit=`); end one |
 | `GET`, `PUT /api/settings`; `GET /api/defaults`; `POST /api/slack/verify` | global defaults; what a new bot starts with; check tokens without saving |
-| `GET`, `POST /api/github/apps`; `GET`, `DELETE …/{appId}`; `PUT …/{appId}/key` | GitHub Apps with their installations as GitHub reports them; a key is checked with GitHub before it is saved |
-| `PUT /api/bots/{id}/repositories` | the App and repositories a bot mounts, checked against the App's installations |
+| `GET`, `PUT`, `DELETE /api/github/app`; `PUT …/app/key` | sibot's GitHub App with its installations as GitHub reports them (`null` until one is registered); register or replace it, replace its key, remove it. A key is checked with GitHub before it is saved; another App, or none, is refused (409) while a bot has repositories |
+| `PUT /api/bots/{id}/repositories` | the repositories a bot mounts, checked against the App's installations |
 
-Changing networking, deleting a memory store and the GitHub App keys will be admin-only once there are roles (`admin.AdminOnly`).
+Changing networking, deleting a memory store and the GitHub App will be admin-only once there are roles (`admin.AdminOnly`).
 
 ### What a new bot starts with
 
@@ -89,9 +89,12 @@ Each save makes a new agent version, made from the version the edit started from
 
 ### GitHub repositories
 
-A bot can mount GitHub repositories in its sessions (`github_repository` resources) through a GitHub App, registered in the settings with its App ID and private key (sealed in the database like the Slack tokens; changing Apps will be admin-only). Each bot uses at most one App, so what a bot can reach is bounded by where that App is installed: register one App per group of bots that may see the same repositories.
+A bot can mount GitHub repositories in its sessions (`github_repository` resources) through sibot's GitHub App, registered in the settings with its App ID and private key (sealed in the database like the Slack tokens; changing the App will be admin-only). There is one App for all bots: install it on every repository any bot may use.
+
+Bots are kept apart by their tokens, not by Apps: each token is limited by GitHub to one repository bound to the bot. Separate Apps per group of bots wouldn't add a boundary, since every App's key would sit in the same database under the same master key. Sharing one App does cost something: every bot shows up on GitHub as the same `[bot]` user, the bots share the installations' rate limits, and the App's permissions are the union of what all bots need (`contents: write` if any bot pushes; each token still asks only for its repository's permission).
 
 - A repository can be bound only if the App is installed on it, and `write` only where the installation may write contents. These are checked with GitHub when the bot is saved.
+- The App's key can be replaced at any time. Replacing it with another App, or removing it, waits until no bot has repositories: the bound repositories name the old App's installations.
 - Every new session gets one token per repository, limited to that repository and to `contents: read` or `write` (plus `metadata: read`). Before each later turn, and every 45 minutes during a long one, sibot mints new ones and puts them on the running session (`sessions.resources.update`); GitHub's installation tokens last an hour. A repository removed from the bot gets no new token, so a running session loses it within the hour.
 - The token never enters the sandbox: an Anthropic-side proxy adds it to git and GitHub API requests for the repository, so the environment needs no allowed host for it. Pull requests need GitHub's MCP server as well, which sibot doesn't set up.
 - Repositories are mounted when a session starts; changing a bot's repositories affects new sessions. If the tokens can't be minted (GitHub is down, the App was uninstalled), no session is started, rather than one without its repositories.
@@ -105,7 +108,7 @@ Deleting a bot stops it and archives its open sessions, its agent and its enviro
 
 ## Master key
 
-The credentials sibot keeps in its database (Slack tokens, GitHub App private keys) are sealed with AES-256-GCM under a master key that lives outside the database, so a copy of the database alone doesn't give them away. Each sealed value is bound to its bot and field, and carries the key's ID.
+The credentials sibot keeps in its database (Slack tokens, the GitHub App's private key) are sealed with AES-256-GCM under a master key that lives outside the database, so a copy of the database alone doesn't give them away. Each sealed value is bound to its bot and field, and carries the key's ID.
 
 sibot never makes the key itself: on a host whose disk doesn't survive a restart, a key made at startup would replace the old one and leave every stored credential unreadable. Make one once and keep it:
 

@@ -13,10 +13,10 @@ vendor/
 bin/
 dist/
 
-# sibot local config and state (SQLite and its WAL files)
-/config.yaml
+# sibot local state (SQLite, its WAL files and the process lock)
 sibot.db
 sibot.db-*
+sibot.db.lock
 
 # Environment
 .env

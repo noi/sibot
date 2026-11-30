@@ -257,7 +257,7 @@ func TestDelete(t *testing.T) {
 		b := create(t, s, "alpha")
 		got, _ := st.GetBot(ctx, b.ID)
 		sess, _ := api.CreateSession(ctx, agent.CreateSessionInput{Agent: agent.AgentRef{ID: got.AgentID}, EnvironmentID: got.EnvironmentID})
-		if _, err := st.Bot(b.ID).CreateThread(ctx, store.ThreadKey{TeamID: "T", ChannelID: "C", RootTS: "1.1"}, sess.ID); err != nil {
+		if _, err := st.Bot(b.ID).CreateThread(ctx, store.ThreadKey{TeamID: "T", ChannelID: "C", RootTS: "1.1"}, sess.ID, "U1"); err != nil {
 			t.Fatal(err)
 		}
 

@@ -10,49 +10,8 @@ import (
 // holds the current version. Append only: never edit a migration that has
 // shipped, since existing databases have already run it.
 var migrations = []string{
-	// 1: initial schema.
-	`
-CREATE TABLE threads (
-	team_id        TEXT    NOT NULL,
-	channel_id     TEXT    NOT NULL,
-	root_ts        TEXT    NOT NULL,
-	session_id     TEXT    NOT NULL,
-	created_at     INTEGER NOT NULL,
-	last_active_at INTEGER NOT NULL,
-	archived_at    INTEGER,
-	PRIMARY KEY (team_id, channel_id, root_ts)
-) STRICT;
-
--- HasActiveThread looks up without the team.
-CREATE INDEX threads_by_channel ON threads (channel_id, root_ts);
-CREATE INDEX threads_idle ON threads (last_active_at) WHERE archived_at IS NULL;
-
-CREATE TABLE seen_events (
-	event_id TEXT    PRIMARY KEY,
-	seen_at  INTEGER NOT NULL
-) STRICT;
-
-CREATE INDEX seen_events_by_time ON seen_events (seen_at);
-
-CREATE TABLE provisions (
-	name             TEXT    PRIMARY KEY,
-	agent_id         TEXT    NOT NULL,
-	agent_version    INTEGER NOT NULL,
-	agent_hash       TEXT    NOT NULL,
-	environment_id   TEXT    NOT NULL,
-	environment_hash TEXT    NOT NULL,
-	updated_at       INTEGER NOT NULL
-) STRICT;
-`,
-	// 2: the newest message the session has seen; the bot no longer looks
-	// threads up without the team.
-	`
-ALTER TABLE threads ADD COLUMN seen_ts TEXT NOT NULL DEFAULT '';
-DROP INDEX threads_by_channel;
-`,
-	// 3: many bots per process. Threads and seen events belong to a bot;
-	// the existing ones, from the single bot of config.yaml, get the empty
-	// bot ID.
+	// 1: bots and their threads. (Schemas from before many bots per process
+	// were dropped rather than migrated: nobody ran them.)
 	`
 CREATE TABLE bots (
 	id                  TEXT    PRIMARY KEY,
@@ -61,6 +20,14 @@ CREATE TABLE bots (
 	enabled             INTEGER NOT NULL DEFAULT 0,
 	-- Milliseconds; NULL inherits the global default.
 	thread_idle_archive INTEGER,
+	agent_id            TEXT    NOT NULL DEFAULT '',
+	environment_id      TEXT    NOT NULL DEFAULT '',
+	memory_store_id     TEXT    NOT NULL DEFAULT '',
+	-- NULL follows the agent's latest version.
+	pinned_version      INTEGER,
+	memory_enabled      INTEGER NOT NULL DEFAULT 0,
+	memory_access       TEXT    NOT NULL DEFAULT 'read_write',
+	memory_instructions TEXT    NOT NULL DEFAULT '',
 	created_at          INTEGER NOT NULL,
 	updated_at          INTEGER NOT NULL,
 	deleted_at          INTEGER
@@ -102,51 +69,6 @@ CREATE TABLE bot_users (
 	PRIMARY KEY (bot_id, user_id)
 ) STRICT;
 
-CREATE TABLE settings (
-	key   TEXT PRIMARY KEY,
-	value TEXT NOT NULL
-) STRICT;
-
-CREATE TABLE threads_v3 (
-	bot_id         TEXT    NOT NULL,
-	team_id        TEXT    NOT NULL,
-	channel_id     TEXT    NOT NULL,
-	root_ts        TEXT    NOT NULL,
-	session_id     TEXT    NOT NULL,
-	created_at     INTEGER NOT NULL,
-	last_active_at INTEGER NOT NULL,
-	archived_at    INTEGER,
-	seen_ts        TEXT    NOT NULL DEFAULT '',
-	PRIMARY KEY (bot_id, team_id, channel_id, root_ts)
-) STRICT;
-INSERT INTO threads_v3
-SELECT '', team_id, channel_id, root_ts, session_id, created_at, last_active_at, archived_at, seen_ts FROM threads;
-DROP TABLE threads;
-ALTER TABLE threads_v3 RENAME TO threads;
-CREATE INDEX threads_idle ON threads (bot_id, last_active_at) WHERE archived_at IS NULL;
-
-CREATE TABLE seen_events_v3 (
-	bot_id   TEXT    NOT NULL,
-	event_id TEXT    NOT NULL,
-	seen_at  INTEGER NOT NULL,
-	PRIMARY KEY (bot_id, event_id)
-) STRICT;
-INSERT INTO seen_events_v3 SELECT '', event_id, seen_at FROM seen_events;
-DROP TABLE seen_events;
-ALTER TABLE seen_events_v3 RENAME TO seen_events;
-CREATE INDEX seen_events_by_time ON seen_events (seen_at);
-`,
-	// 4: each bot's Claude resources, and the agent versions sibot made.
-	`
-ALTER TABLE bots ADD COLUMN agent_id TEXT NOT NULL DEFAULT '';
-ALTER TABLE bots ADD COLUMN environment_id TEXT NOT NULL DEFAULT '';
-ALTER TABLE bots ADD COLUMN memory_store_id TEXT NOT NULL DEFAULT '';
--- NULL follows the agent's latest version.
-ALTER TABLE bots ADD COLUMN pinned_version INTEGER;
-ALTER TABLE bots ADD COLUMN memory_enabled INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE bots ADD COLUMN memory_access TEXT NOT NULL DEFAULT 'read_write';
-ALTER TABLE bots ADD COLUMN memory_instructions TEXT NOT NULL DEFAULT '';
-
 -- A version of the bot's agent that isn't listed here was made outside
 -- sibot (in the Console).
 CREATE TABLE agent_versions (
@@ -157,6 +79,41 @@ CREATE TABLE agent_versions (
 	created_at    INTEGER NOT NULL,
 	PRIMARY KEY (bot_id, version)
 ) STRICT;
+
+CREATE TABLE settings (
+	key   TEXT PRIMARY KEY,
+	value TEXT NOT NULL
+) STRICT;
+
+-- One bot's session in one Slack thread; two bots mentioned in a thread
+-- each have their own.
+CREATE TABLE threads (
+	bot_id         TEXT    NOT NULL,
+	team_id        TEXT    NOT NULL,
+	channel_id     TEXT    NOT NULL,
+	root_ts        TEXT    NOT NULL,
+	session_id     TEXT    NOT NULL,
+	started_by     TEXT    NOT NULL DEFAULT '',
+	turns          INTEGER NOT NULL DEFAULT 0,
+	created_at     INTEGER NOT NULL,
+	last_active_at INTEGER NOT NULL,
+	archived_at    INTEGER,
+	-- The newest message the session has been sent.
+	seen_ts        TEXT    NOT NULL DEFAULT '',
+	PRIMARY KEY (bot_id, team_id, channel_id, root_ts)
+) STRICT;
+
+CREATE INDEX threads_idle ON threads (bot_id, last_active_at) WHERE archived_at IS NULL;
+CREATE INDEX threads_by_session ON threads (session_id);
+
+CREATE TABLE seen_events (
+	bot_id   TEXT    NOT NULL,
+	event_id TEXT    NOT NULL,
+	seen_at  INTEGER NOT NULL,
+	PRIMARY KEY (bot_id, event_id)
+) STRICT;
+
+CREATE INDEX seen_events_by_time ON seen_events (seen_at);
 `,
 }
 

@@ -1,5 +1,5 @@
 // Package fake is an in-memory agent.Client and agent.Resources, so tests
-// of bot/, bots/ and provision/ run without an API key.
+// of bot/, manage/ and the admin API run without an API key.
 package fake
 
 import (
@@ -54,7 +54,6 @@ type Client struct {
 	stores         map[string]agent.MemoryStoreDef
 	archivedStores map[string]bool
 	memories       map[string][]agent.Memory
-	provisionCalls []string
 	// failCreate makes the next create of this kind ("environment",
 	// "agent", "memory store") fail.
 	failCreate map[string]error
@@ -194,7 +193,6 @@ func (c *Client) ListEvents(_ context.Context, id agent.SessionID, _ string) (ag
 func (c *Client) FindEnvironmentByName(_ context.Context, name string) (agent.Environment, bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.provisionCalls = append(c.provisionCalls, "FindEnvironmentByName")
 	e, ok := c.environments[name]
 	return e, ok, nil
 }
@@ -203,7 +201,6 @@ func (c *Client) FindEnvironmentByName(_ context.Context, name string) (agent.En
 func (c *Client) CreateEnvironment(_ context.Context, def agent.EnvironmentDef) (agent.Environment, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.provisionCalls = append(c.provisionCalls, "CreateEnvironment")
 	if err := c.takeFailure("environment"); err != nil {
 		return agent.Environment{}, err
 	}
@@ -219,7 +216,6 @@ func (c *Client) CreateEnvironment(_ context.Context, def agent.EnvironmentDef) 
 func (c *Client) UpdateEnvironment(_ context.Context, id string, def agent.EnvironmentDef) (agent.Environment, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.provisionCalls = append(c.provisionCalls, "UpdateEnvironment")
 	for name, e := range c.environments {
 		if e.ID != id {
 			continue
@@ -285,7 +281,6 @@ func (c *Client) EnvironmentArchived(id string) bool {
 func (c *Client) FindAgentByName(_ context.Context, name string) (agent.AgentRef, bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.provisionCalls = append(c.provisionCalls, "FindAgentByName")
 	var found []agent.AgentRef
 	for id, def := range c.agents {
 		if def.Name == name && !c.archivedAgents[id] {
@@ -305,7 +300,6 @@ func (c *Client) FindAgentByName(_ context.Context, name string) (agent.AgentRef
 func (c *Client) CreateAgent(_ context.Context, def agent.AgentDef) (agent.AgentRef, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.provisionCalls = append(c.provisionCalls, "CreateAgent")
 	if err := c.takeFailure("agent"); err != nil {
 		return agent.AgentRef{}, err
 	}
@@ -319,7 +313,6 @@ func (c *Client) CreateAgent(_ context.Context, def agent.AgentDef) (agent.Agent
 func (c *Client) UpdateAgent(_ context.Context, id string, def agent.AgentDef, base int) (agent.AgentRef, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.provisionCalls = append(c.provisionCalls, "UpdateAgent")
 	cur, ok := c.agents[id]
 	if !ok {
 		return agent.AgentRef{}, fmt.Errorf("agent %s: %w", id, agent.ErrNotFound)
@@ -491,14 +484,6 @@ func (c *Client) Interrupts() []agent.SessionID {
 	return append([]agent.SessionID(nil), c.interrupts...)
 }
 
-// ProvisionCalls lists the Provisioner methods called so far, in order, so
-// tests can check that an unchanged definition costs no API calls.
-func (c *Client) ProvisionCalls() []string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return append([]string(nil), c.provisionCalls...)
-}
-
 // Agent returns the definition the agent's latest version was made from.
 func (c *Client) Agent(id string) (agent.AgentDef, int, bool) {
 	c.mu.Lock()
@@ -507,14 +492,14 @@ func (c *Client) Agent(id string) (agent.AgentDef, int, bool) {
 	return def, c.versions[id], ok
 }
 
-// EnvironmentCount lets provision tests catch duplicate environments.
+// EnvironmentCount lets tests catch duplicate environments.
 func (c *Client) EnvironmentCount() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return len(c.environments)
 }
 
-// AgentCount lets provision tests catch duplicate agents.
+// AgentCount lets tests catch duplicate agents.
 func (c *Client) AgentCount() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()

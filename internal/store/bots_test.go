@@ -248,11 +248,11 @@ func TestThreadsPerBot(t *testing.T) {
 	a, b := s.Bot(NewBotID()), s.Bot(NewBotID())
 	k := key("1.1")
 
-	if _, err := a.CreateThread(ctx, k, "sess_a"); err != nil {
+	if _, err := a.CreateThread(ctx, k, "sess_a", "U1"); err != nil {
 		t.Fatal(err)
 	}
 	// Both bots mentioned in one thread: each has its own session.
-	if _, err := b.CreateThread(ctx, k, "sess_b"); err != nil {
+	if _, err := b.CreateThread(ctx, k, "sess_b", "U1"); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := b.GetThread(ctx, k); got.SessionID != "sess_b" {
@@ -287,7 +287,7 @@ func TestExclusive(t *testing.T) {
 	if _, err := Open(ctx, Config{Path: path, Exclusive: true}); !errors.Is(err, ErrLocked) {
 		t.Errorf("second exclusive Open: err = %v, want ErrLocked", err)
 	}
-	// Tools that only read or provision don't take the lock.
+	// Tools that only read the database don't take the lock.
 	shared, err := Open(ctx, Config{Path: path})
 	if err != nil {
 		t.Fatalf("non-exclusive Open beside an exclusive one: %v", err)
@@ -353,15 +353,58 @@ func TestBotResources(t *testing.T) {
 	}
 
 	bs := s.Bot(a.ID)
-	if _, err := bs.CreateThread(ctx, key("1.1"), "sess_1"); err != nil {
+	if _, err := bs.CreateThread(ctx, key("1.1"), "sess_1", "U1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := bs.CreateThread(ctx, key("1.2"), "sess_2"); err != nil {
+	if _, err := bs.CreateThread(ctx, key("1.2"), "sess_2", "U1"); err != nil {
 		t.Fatal(err)
 	}
 	_ = bs.MarkThreadArchived(ctx, key("1.2"))
 	active, err := bs.ListActiveThreads(ctx)
 	if err != nil || len(active) != 1 || active[0].SessionID != "sess_1" {
 		t.Errorf("ListActiveThreads = %+v, %v", active, err)
+	}
+}
+
+func TestListAndFindThreads(t *testing.T) {
+	ctx := context.Background()
+	s, c := openFile(t)
+	a, b := NewBotID(), NewBotID()
+	if _, err := s.Bot(a).CreateThread(ctx, key("1.1"), "sess_a", "U1"); err != nil {
+		t.Fatal(err)
+	}
+	c.advance(time.Minute)
+	if _, err := s.Bot(b).CreateThread(ctx, key("1.1"), "sess_b", "U2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Bot(a).FinishTurn(ctx, key("1.1")); err != nil {
+		t.Fatal(err)
+	}
+	c.advance(time.Minute)
+	if err := s.Bot(a).FinishTurn(ctx, key("1.1")); err != nil {
+		t.Fatal(err)
+	}
+
+	all, err := s.ListThreads(ctx, "", 10)
+	if err != nil || len(all) != 2 || all[0].BotID != a || all[0].Turns != 2 || all[1].StartedBy != "U2" {
+		t.Errorf("ListThreads = %+v, %v; want bot a's (newest activity) first", all, err)
+	}
+	if one, _ := s.ListThreads(ctx, b, 10); len(one) != 1 || one[0].SessionID != "sess_b" {
+		t.Errorf("ListThreads(b) = %+v", one)
+	}
+	if lim, _ := s.ListThreads(ctx, "", 1); len(lim) != 1 {
+		t.Errorf("limit 1: %d threads", len(lim))
+	}
+	got, err := s.FindThread(ctx, "sess_b")
+	if err != nil || got.BotID != b || got.Key != key("1.1") {
+		t.Errorf("FindThread = %+v, %v", got, err)
+	}
+	if _, err := s.FindThread(ctx, "sess_x"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("FindThread(missing): %v", err)
+	}
+	// A new session in the thread starts counting again.
+	_ = s.Bot(a).MarkThreadArchived(ctx, key("1.1"))
+	if th, _ := s.Bot(a).CreateThread(ctx, key("1.1"), "sess_a2", "U3"); th.Turns != 0 || th.StartedBy != "U3" {
+		t.Errorf("renewed thread = %+v", th)
 	}
 }

@@ -288,8 +288,8 @@ func TestMentionStreamsReply(t *testing.T) {
 		t.Errorf("session = %+v", s)
 	}
 	th, err := h.st.GetThread(context.Background(), threadKey)
-	if err != nil || th.SessionID != s.ID {
-		t.Errorf("thread = %+v, %v", th, err)
+	if err != nil || th.SessionID != s.ID || th.StartedBy != "U1" || th.Turns != 1 {
+		t.Errorf("thread = %+v, %v; want U1's session with one turn", th, err)
 	}
 }
 
@@ -735,11 +735,11 @@ type lostRace struct {
 	other agent.SessionID
 }
 
-func (s lostRace) CreateThread(ctx context.Context, key store.ThreadKey, id agent.SessionID) (store.Thread, error) {
-	if _, err := s.BotStore.CreateThread(ctx, key, s.other); err != nil {
+func (s lostRace) CreateThread(ctx context.Context, key store.ThreadKey, id agent.SessionID, startedBy string) (store.Thread, error) {
+	if _, err := s.BotStore.CreateThread(ctx, key, s.other, "U9"); err != nil {
 		return store.Thread{}, err
 	}
-	return s.BotStore.CreateThread(ctx, key, id)
+	return s.BotStore.CreateThread(ctx, key, id, startedBy)
 }
 
 func TestCreateThreadRace(t *testing.T) {

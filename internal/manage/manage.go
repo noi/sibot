@@ -24,6 +24,7 @@ import (
 type Store interface {
 	CreateBot(ctx context.Context, b store.Bot) (store.Bot, error)
 	GetBot(ctx context.Context, id string) (store.Bot, error)
+	UpdateBot(ctx context.Context, b store.Bot) error
 	DeleteBot(ctx context.Context, id string) error
 	SaveResources(ctx context.Context, botID, agentID, environmentID, memoryStoreID string) error
 	SetPinnedVersion(ctx context.Context, botID string, version int) error
@@ -201,6 +202,36 @@ func agentDef(b store.Bot, model string, tools []string, prompt string) agent.Ag
 
 func complete(b store.Bot) bool {
 	return b.AgentID != "" && b.EnvironmentID != "" && b.MemoryStoreID != ""
+}
+
+// Rename saves b's name, description and idle archive. The environment's
+// description follows the name at once; the agent's follows on its next
+// save, since changing it now would make a version nobody asked for.
+func (s *Service) Rename(ctx context.Context, b store.Bot) error {
+	if err := validateBot(b.Name, b.Description); err != nil {
+		return err
+	}
+	if b.ThreadIdleArchive != 0 && b.ThreadIdleArchive < store.MinThreadIdleArchive {
+		return fmt.Errorf("%w: thread idle archive is shorter than %s", ErrInvalid, store.MinThreadIdleArchive)
+	}
+	old, err := s.store.GetBot(ctx, b.ID)
+	if err != nil {
+		return err
+	}
+	if err := s.store.UpdateBot(ctx, b); errors.Is(err, store.ErrNameTaken) {
+		return fmt.Errorf("%w: %w", ErrInvalid, err)
+	} else if err != nil {
+		return err
+	}
+	if old.Name != b.Name && b.EnvironmentID != "" {
+		// Config left out keeps the environment's network settings.
+		if _, err := s.api.UpdateEnvironment(ctx, b.EnvironmentID, agent.EnvironmentDef{
+			Name: envName(b.ID), Description: "sibot bot " + b.Name, Metadata: metadata(b.ID),
+		}); err != nil {
+			s.log.WarnContext(ctx, "manage: update environment description", "bot", b.ID, "err", err)
+		}
+	}
+	return nil
 }
 
 // SessionSpec is what the bot's new sessions are created with. It is the

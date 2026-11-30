@@ -96,7 +96,7 @@ func (b *Bot) runTurn(ctx context.Context, key store.ThreadKey, msgs []chat.Inbo
 	}
 	sid := th.SessionID
 	if !active {
-		if sid, err = b.startSession(ctx, key, ch); err != nil {
+		if sid, err = b.startSession(ctx, key, ch, msgs[0].UserID); err != nil {
 			log.ErrorContext(ctx, "bot: start session", "err", err)
 			finish(chat.Content{Markdown: msgStartFailed})
 			return
@@ -114,7 +114,7 @@ func (b *Bot) runTurn(ctx context.Context, key store.ThreadKey, msgs []chat.Inbo
 			log.ErrorContext(ctx, "bot: mark thread archived", "err", merr)
 		}
 		notes = append(notes, noticeNewSession)
-		if sid, err = b.startSession(ctx, key, ch); err != nil {
+		if sid, err = b.startSession(ctx, key, ch, msgs[0].UserID); err != nil {
 			log.ErrorContext(ctx, "bot: start session", "err", err)
 			finish(chat.Content{Markdown: msgStartFailed, Footer: footer(notes, nil)})
 			return
@@ -162,7 +162,9 @@ func (b *Bot) runTurn(ctx context.Context, key store.ThreadKey, msgs []chat.Inbo
 		finish(chat.Content{Markdown: msgStopped, Footer: footer(notes, nil)})
 		return
 	}
-	b.touch(ctx, log, key)
+	if err := b.store.FinishTurn(ctx, key); err != nil {
+		log.WarnContext(ctx, "bot: record finished turn", "err", err)
+	}
 }
 
 func (b *Bot) touch(ctx context.Context, log *slog.Logger, key store.ThreadKey) {
@@ -179,7 +181,7 @@ func (b *Bot) interrupt(ctx context.Context, log *slog.Logger, id agent.SessionI
 	}
 }
 
-func (b *Bot) startSession(ctx context.Context, key store.ThreadKey, ch Channel) (agent.SessionID, error) {
+func (b *Bot) startSession(ctx context.Context, key store.ThreadKey, ch Channel, startedBy string) (agent.SessionID, error) {
 	meta := map[string]string{
 		"slack_team":      key.TeamID,
 		"slack_channel":   key.ChannelID,
@@ -198,7 +200,7 @@ func (b *Bot) startSession(ctx context.Context, key store.ThreadKey, ch Channel)
 	if err != nil {
 		return "", err
 	}
-	_, err = b.store.CreateThread(ctx, key, s.ID)
+	_, err = b.store.CreateThread(ctx, key, s.ID, startedBy)
 	if err == nil {
 		return s.ID, nil
 	}

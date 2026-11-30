@@ -60,7 +60,7 @@ func TestUnknownSession(t *testing.T) {
 	}
 }
 
-func TestProvisioner(t *testing.T) {
+func TestAgentsAndEnvironments(t *testing.T) {
 	ctx := context.Background()
 	c := fake.New()
 	if _, err := c.CreateEnvironment(ctx, agent.EnvironmentDef{Name: "assistant"}); err != nil {

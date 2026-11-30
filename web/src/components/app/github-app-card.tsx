@@ -1,5 +1,5 @@
 import { schemaResolver } from "@/lib/form"
-import { ExternalLinkIcon, KeyRoundIcon, PlusIcon, RefreshCwIcon, Trash2Icon } from "lucide-react"
+import { ArrowLeftRightIcon, ExternalLinkIcon, KeyRoundIcon, PlusIcon, RefreshCwIcon, Trash2Icon, TriangleAlertIcon } from "lucide-react"
 import { useState } from "react"
 import { useForm } from "react-hook-form"
 import { Link } from "react-router"
@@ -7,6 +7,7 @@ import { toast } from "sonner"
 import { z } from "zod"
 
 import { AdminOnly, Field, Mono } from "@/components/app/common"
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -26,7 +27,7 @@ import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { useI18n } from "@/i18n"
 import { formatDate } from "@/lib/sibot"
-import { actions, botsUsingGitHubApp, perform, useDB } from "@/api/store"
+import { actions, botsWithRepositories, perform, useDB } from "@/api/store"
 import type { GitHubApp } from "@/api/types"
 
 const PEM_RE = /^-----BEGIN (RSA )?PRIVATE KEY-----[\s\S]+-----END (RSA )?PRIVATE KEY-----\s*$/
@@ -36,7 +37,10 @@ const pem = z
   .trim()
   .regex(PEM_RE, "Paste the whole .pem file GitHub downloaded, including the BEGIN/END lines.")
 
-function RegisterDialog({ existing }: { existing: number[] }) {
+// RegisterDialog registers the App, or replaces current with another one.
+// Replacing waits until no bot has repositories: theirs are on the current
+// App's installations.
+function RegisterDialog({ current, blockedBy }: { current: GitHubApp | null; blockedBy: string[] }) {
   const [open, setOpen] = useState(false)
   const { lang, t } = useI18n()
   const schema = z.object({
@@ -44,7 +48,7 @@ function RegisterDialog({ existing }: { existing: number[] }) {
       .string()
       .trim()
       .regex(/^\d+$/, "The App ID is a number (the App's General page → About).")
-      .refine((v) => !existing.includes(Number(v)), "This App is already registered."),
+      .refine((v) => Number(v) !== current?.appId, "This is the current App: replace its key instead."),
     privateKey: pem,
   })
   const form = useForm<z.infer<typeof schema>>({ resolver: schemaResolver(schema), defaultValues: { appId: "", privateKey: "" } })
@@ -58,29 +62,47 @@ function RegisterDialog({ existing }: { existing: number[] }) {
       }}
     >
       <DialogTrigger asChild>
-        <Button variant={existing.length ? "outline" : "default"} size="sm">
-          <PlusIcon /> {t("Register GitHub App")}
-        </Button>
+        {current ? (
+          <Button variant="outline" size="sm">
+            <ArrowLeftRightIcon /> {t("Replace App")}
+          </Button>
+        ) : (
+          <Button size="sm">
+            <PlusIcon /> {t("Register GitHub App")}
+          </Button>
+        )}
       </DialogTrigger>
       <DialogContent className="sm:max-w-xl">
         <form
           className="flex flex-col gap-4"
           onSubmit={form.handleSubmit(async (v) => {
             const app = await perform(
-              () => actions.addGitHubApp(Number(v.appId), v.privateKey),
+              () => actions.saveGitHubApp(Number(v.appId), v.privateKey),
               (a) => t(a.installations.length === 1 ? "{slug}: {n} installation" : "{slug}: {n} installations", { slug: a.slug, n: a.installations.length }),
             )
             if (app) setOpen(false)
           })}
         >
           <DialogHeader>
-            <DialogTitle>{t("Register a GitHub App")}</DialogTitle>
+            <DialogTitle>{current ? t("Replace {slug} with another App", { slug: current.slug }) : t("Register the GitHub App")}</DialogTitle>
             <DialogDescription>
               {t(
-                "One App per group of bots that may see the same repositories. A bot can only reach what its App is installed on.",
+                "sibot uses one App for all bots. Each bot gets tokens for only the repositories bound to it, so the App can be installed on every repository any bot may use.",
               )}
             </DialogDescription>
           </DialogHeader>
+          {blockedBy.length > 0 && (
+            <Alert variant="destructive">
+              <TriangleAlertIcon />
+              <AlertTitle>{t("Bots still bind repositories")}</AlertTitle>
+              <AlertDescription>
+                {t(
+                  "{bots}: their repositories are on the current App's installations. Remove them on the bots' Repositories tab first.",
+                  { bots: blockedBy.join(", ") },
+                )}
+              </AlertDescription>
+            </Alert>
+          )}
           <ol className="text-muted-foreground list-decimal space-y-1 pl-5 text-xs">
             {lang === "ja" ? (
               <>
@@ -90,9 +112,11 @@ function RegisterDialog({ existing }: { existing: number[] }) {
                 </li>
                 <li>
                   Repository permissions は <Mono>Contents: Read-only</Mono> と <Mono>Metadata: Read-only</Mono>{" "}
-                  にします。ボットが push する必要がある場合のみ <Mono>Contents: Read and write</Mono> を選びます。
+                  にします。push が必要なボットがある場合のみ <Mono>Contents: Read and write</Mono> を選びます。
                 </li>
-                <li>そのボットが使うリポジトリだけにインストールします（「Only select repositories」）。</li>
+                <li>
+                  いずれかのボットが使うリポジトリにインストールします（「Only select repositories」）。各ボットが触れるのは、ボットごとに紐付けたリポジトリだけです。
+                </li>
                 <li>秘密鍵を生成し、ダウンロードした .pem ファイルをここに貼り付けます。</li>
               </>
             ) : (
@@ -103,9 +127,12 @@ function RegisterDialog({ existing }: { existing: number[] }) {
                 </li>
                 <li>
                   Repository permissions: <Mono>Contents: Read-only</Mono> and <Mono>Metadata: Read-only</Mono>. Choose{" "}
-                  <Mono>Contents: Read and write</Mono> only if its bots must push.
+                  <Mono>Contents: Read and write</Mono> only if some bot must push.
                 </li>
-                <li>Install it on only the repositories those bots may use (“Only select repositories”).</li>
+                <li>
+                  Install it on the repositories any bot may use (“Only select repositories”). Each bot reaches only the
+                  ones bound to it.
+                </li>
                 <li>Generate a private key and paste the downloaded .pem file here.</li>
               </>
             )}
@@ -130,7 +157,9 @@ function RegisterDialog({ existing }: { existing: number[] }) {
             />
           </Field>
           <div className="flex justify-end">
-            <Button type="submit">{t("Register and check")}</Button>
+            <Button type="submit" disabled={blockedBy.length > 0}>
+              {t("Register and check")}
+            </Button>
           </div>
         </form>
       </DialogContent>
@@ -162,7 +191,7 @@ function ReplaceKeyDialog({ app }: { app: GitHubApp }) {
         <form
           className="flex flex-col gap-4"
           onSubmit={form.handleSubmit(async (v) => {
-            const done = await perform(() => actions.replaceGitHubAppKey(app.appId, v.privateKey))
+            const done = await perform(() => actions.replaceGitHubAppKey(v.privateKey))
             if (!done) return
             toast.success(t("Private key replaced"), { description: t("Delete the old key on GitHub.") })
             setOpen(false)
@@ -218,7 +247,7 @@ function RemoveAppButton({ app, usedBy }: { app: GitHubApp; usedBy: string[] }) 
           {!usedBy.length && (
             <AlertDialogAction
               variant="destructive"
-              onClick={() => void perform(() => actions.removeGitHubApp(app.appId), t("{slug} removed", { slug: app.slug }))}
+              onClick={() => void perform(() => actions.removeGitHubApp(), t("{slug} removed", { slug: app.slug }))}
             >
               {t("Remove")}
             </AlertDialogAction>
@@ -232,7 +261,7 @@ function RemoveAppButton({ app, usedBy }: { app: GitHubApp; usedBy: string[] }) 
 function AppBlock({ app }: { app: GitHubApp }) {
   const db = useDB()
   const { t } = useI18n()
-  const bots = botsUsingGitHubApp(db, app.appId)
+  const bots = botsWithRepositories(db)
   const usage = (fullName: string) =>
     bots.filter((b) => b.repositories.some((r) => r.fullName === fullName))
   return (
@@ -304,8 +333,9 @@ function AppBlock({ app }: { app: GitHubApp }) {
           size="sm"
           onClick={() =>
             void perform(
-              () => actions.checkGitHubApp(app.appId),
+              () => actions.checkGitHubApp(),
               (a) => {
+                if (!a) return t("The GitHub App was removed")
                 const repos = a.installations.reduce((n, i) => n + i.repositories.length, 0)
                 return t("{slug}: {installations}, {repositories}", {
                   slug: a.slug,
@@ -326,38 +356,40 @@ function AppBlock({ app }: { app: GitHubApp }) {
           </a>
         </Button>
         <ReplaceKeyDialog app={app} />
+        <RegisterDialog current={app} blockedBy={bots.map((b) => b.name)} />
         <RemoveAppButton app={app} usedBy={bots.map((b) => b.name)} />
       </div>
     </div>
   )
 }
 
-export function GitHubAppsCard() {
+export function GitHubAppCard() {
   const db = useDB()
-  const apps = db.githubApps
+  const app = db.githubApp
   const { t } = useI18n()
   return (
     <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
-          GitHub Apps <AdminOnly />
+          GitHub App <AdminOnly />
         </CardTitle>
         <CardDescription>
           {t(
-            "Let bots clone GitHub repositories into their sessions. Each bot uses at most one App, so register one App per group of bots that may see the same repositories: GitHub then limits each bot to what its App is installed on. For each session sibot issues a token that expires in an hour, limited to that bot's repositories and permissions, and refreshes it before each turn.",
+            "Let bots clone GitHub repositories into their sessions, through one App for all bots. For each session sibot issues tokens that expire in an hour, each limited to one of that bot's repositories and its permission there, and refreshes them before each turn. GitHub enforces those limits, so bots stay apart even though they share the App.",
           )}
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
-        {apps.length === 0 && (
-          <p className="text-muted-foreground text-sm">{t("No GitHub App yet: bots can't bind repositories.")}</p>
+        {app ? (
+          <AppBlock app={app} />
+        ) : (
+          <>
+            <p className="text-muted-foreground text-sm">{t("No GitHub App yet: bots can't bind repositories.")}</p>
+            <div>
+              <RegisterDialog current={null} blockedBy={[]} />
+            </div>
+          </>
         )}
-        {apps.map((app) => (
-          <AppBlock key={app.appId} app={app} />
-        ))}
-        <div>
-          <RegisterDialog existing={apps.map((a) => a.appId)} />
-        </div>
       </CardContent>
     </Card>
   )

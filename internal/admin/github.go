@@ -1,9 +1,9 @@
 package admin
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/noi/sibot/internal/client/repo"
@@ -42,50 +42,26 @@ func appView(a repos.App) githubAppJSON {
 	return v
 }
 
-func appID(r *http.Request) (int64, error) {
-	id, err := strconv.ParseInt(r.PathValue("app"), 10, 64)
-	if err != nil || id <= 0 {
-		return 0, fmt.Errorf("%w: App ID %q", errBadRequest, r.PathValue("app"))
-	}
-	return id, nil
-}
-
 func (s *Server) githubRoutes() {
 	m := s.mux
-	m.HandleFunc("GET /api/github/apps", s.listGitHubApps)
-	m.HandleFunc("POST /api/github/apps", s.addGitHubApp)
-	m.HandleFunc("GET /api/github/apps/{app}", s.getGitHubApp)
-	m.HandleFunc("PUT /api/github/apps/{app}/key", s.replaceGitHubAppKey)
-	m.HandleFunc("DELETE /api/github/apps/{app}", s.removeGitHubApp)
+	m.HandleFunc("GET /api/github/app", s.getGitHubApp)
+	m.HandleFunc("PUT /api/github/app", s.saveGitHubApp)
+	m.HandleFunc("PUT /api/github/app/key", s.replaceGitHubAppKey)
+	m.HandleFunc("DELETE /api/github/app", s.removeGitHubApp)
 	m.HandleFunc("PUT /api/bots/{id}/repositories", s.setRepositories)
 }
 
-func (s *Server) listGitHubApps(w http.ResponseWriter, r *http.Request) {
-	if !s.authorize(w, r, ActionRead) {
-		return
-	}
-	apps, err := s.cfg.Repos.Apps(r.Context())
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	out := make([]githubAppJSON, 0, len(apps))
-	for _, a := range apps {
-		out = append(out, appView(a))
-	}
-	writeJSON(w, http.StatusOK, out)
-}
-
+// getGitHubApp answers null, not 404, when no App is registered: having none
+// is a state to show, not a missing resource.
 func (s *Server) getGitHubApp(w http.ResponseWriter, r *http.Request) {
 	if !s.authorize(w, r, ActionRead) {
 		return
 	}
-	id, err := appID(r)
-	if err != nil {
-		s.fail(w, r, err)
+	a, err := s.cfg.Repos.App(r.Context())
+	if errors.Is(err, store.ErrNotFound) {
+		writeJSON(w, http.StatusOK, nil)
 		return
 	}
-	a, err := s.cfg.Repos.App(r.Context(), id)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -93,49 +69,40 @@ func (s *Server) getGitHubApp(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, appView(a))
 }
 
-type appKeyJSON struct {
-	AppID      int64  `json:"appId"`
-	PrivateKey string `json:"privateKey"`
-}
-
-func (s *Server) saveApp(w http.ResponseWriter, r *http.Request, id int64, key string, status int) {
+func (s *Server) saveApp(w http.ResponseWriter, r *http.Request, id int64, key string) {
 	if err := github.ParseKey([]byte(key)); err != nil {
 		s.fail(w, r, fmt.Errorf("%w: %w", errBadRequest, err))
 		return
 	}
-	a, err := s.cfg.Repos.AddApp(r.Context(), id, []byte(key))
+	a, err := s.cfg.Repos.SaveApp(r.Context(), id, []byte(key))
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, status, appView(a))
+	writeJSON(w, http.StatusOK, appView(a))
 }
 
-func (s *Server) addGitHubApp(w http.ResponseWriter, r *http.Request) {
-	if !s.authorize(w, r, ActionEditGitHubApps) {
+// saveGitHubApp registers the App or replaces it, with another App or the
+// same one under a new key.
+func (s *Server) saveGitHubApp(w http.ResponseWriter, r *http.Request) {
+	if !s.authorize(w, r, ActionEditGitHubApp) {
 		return
 	}
-	var in appKeyJSON
+	var in struct {
+		AppID      int64  `json:"appId"`
+		PrivateKey string `json:"privateKey"`
+	}
 	if err := decode(r, &in); err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	if _, err := s.cfg.Store.GetGitHubApp(r.Context(), in.AppID); err == nil {
-		s.fail(w, r, fmt.Errorf("%w: App %d is already registered; replace its key instead", errBadRequest, in.AppID))
-		return
-	}
-	s.saveApp(w, r, in.AppID, in.PrivateKey, http.StatusCreated)
+	s.saveApp(w, r, in.AppID, in.PrivateKey)
 }
 
-// replaceGitHubAppKey takes a new key for a registered App. Tokens already
+// replaceGitHubAppKey takes a new key for the registered App. Tokens already
 // handed to sessions stay valid until they expire.
 func (s *Server) replaceGitHubAppKey(w http.ResponseWriter, r *http.Request) {
-	if !s.authorize(w, r, ActionEditGitHubApps) {
-		return
-	}
-	id, err := appID(r)
-	if err != nil {
-		s.fail(w, r, err)
+	if !s.authorize(w, r, ActionEditGitHubApp) {
 		return
 	}
 	var in struct {
@@ -145,23 +112,19 @@ func (s *Server) replaceGitHubAppKey(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	if _, err := s.cfg.Store.GetGitHubApp(r.Context(), id); err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	s.saveApp(w, r, id, in.PrivateKey, http.StatusOK)
-}
-
-func (s *Server) removeGitHubApp(w http.ResponseWriter, r *http.Request) {
-	if !s.authorize(w, r, ActionEditGitHubApps) {
-		return
-	}
-	id, err := appID(r)
+	app, err := s.cfg.Store.GetGitHubApp(r.Context())
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	if err := s.cfg.Repos.RemoveApp(r.Context(), id); err != nil {
+	s.saveApp(w, r, app.AppID, in.PrivateKey)
+}
+
+func (s *Server) removeGitHubApp(w http.ResponseWriter, r *http.Request) {
+	if !s.authorize(w, r, ActionEditGitHubApp) {
+		return
+	}
+	if err := s.cfg.Repos.RemoveApp(r.Context()); err != nil {
 		s.fail(w, r, err)
 		return
 	}
@@ -195,8 +158,6 @@ func repositoryView(r store.Repository) repositoryJSON {
 }
 
 type repositoriesJSON struct {
-	// GitHubAppID is null with no repositories.
-	GitHubAppID  *int64           `json:"githubAppId"`
 	Repositories []repositoryJSON `json:"repositories"`
 }
 
@@ -208,10 +169,6 @@ func (s *Server) setRepositories(w http.ResponseWriter, r *http.Request) {
 	if err := decode(r, &in); err != nil {
 		s.fail(w, r, err)
 		return
-	}
-	var app int64
-	if in.GitHubAppID != nil {
-		app = *in.GitHubAppID
 	}
 	rs := make([]store.Repository, 0, len(in.Repositories))
 	for _, x := range in.Repositories {
@@ -229,7 +186,7 @@ func (s *Server) setRepositories(w http.ResponseWriter, r *http.Request) {
 		}
 		rs = append(rs, sr)
 	}
-	if err := s.cfg.Repos.SetRepositories(r.Context(), r.PathValue("id"), app, rs); err != nil {
+	if err := s.cfg.Repos.SetRepositories(r.Context(), r.PathValue("id"), rs); err != nil {
 		s.fail(w, r, err)
 		return
 	}

@@ -65,11 +65,17 @@ export const shared: Record<string, string> = {
   "Last activity": "最終アクティビティ",
   "No threads match.": "該当するスレッドはありません。",
 
-  // github-apps-card
+  // github-app-card
   "Register GitHub App": "GitHub App を登録",
-  "Register a GitHub App": "GitHub App の登録",
-  "One App per group of bots that may see the same repositories. A bot can only reach what its App is installed on.":
-    "同じリポジトリを参照してよいボットのグループごとに App を 1 つ用意します。ボットがアクセスできるのは、その App がインストールされているリポジトリだけです。",
+  "Register the GitHub App": "GitHub App の登録",
+  "Replace App": "App を置き換え",
+  "Replace {slug} with another App": "{slug} を別の App に置き換え",
+  "sibot uses one App for all bots. Each bot gets tokens for only the repositories bound to it, so the App can be installed on every repository any bot may use.":
+    "sibot はすべてのボットで 1 つの App を使います。各ボットには紐付けたリポジトリだけのトークンが発行されるため、App はいずれかのボットが使うすべてのリポジトリにインストールして構いません。",
+  "Bots still bind repositories": "リポジトリを紐付けているボットがあります",
+  "{bots}: their repositories are on the current App's installations. Remove them on the bots' Repositories tab first.":
+    "{bots}: これらのリポジトリは現在の App のインストール先にあります。先に各ボットのリポジトリタブで削除してください。",
+  "The GitHub App was removed": "GitHub App は削除されています",
   "Private key": "秘密鍵",
   "Encrypted in sibot's database and never shown again. It can mint tokens for every repository this App is installed on.":
     "sibot のデータベースに暗号化して保存され、再表示されません。この App がインストールされたすべてのリポジトリのトークンを発行できます。",
@@ -107,8 +113,8 @@ export const shared: Record<string, string> = {
   "{n} repositories": "リポジトリ {n} 件",
   Check: "確認",
   "Installations on GitHub": "GitHub のインストール",
-  "Let bots clone GitHub repositories into their sessions. Each bot uses at most one App, so register one App per group of bots that may see the same repositories: GitHub then limits each bot to what its App is installed on. For each session sibot issues a token that expires in an hour, limited to that bot's repositories and permissions, and refreshes it before each turn.":
-    "ボットがセッション内に GitHub リポジトリを clone できるようにします。各ボットが使える App は最大 1 つなので、同じリポジトリを参照してよいボットのグループごとに App を登録します。これにより GitHub が各ボットのアクセスを、その App のインストール先に制限します。sibot はセッションごとに 1 時間で失効するトークンを発行し、そのボットのリポジトリと権限に限定したうえで、ターンごとに更新します。",
+  "Let bots clone GitHub repositories into their sessions, through one App for all bots. For each session sibot issues tokens that expire in an hour, each limited to one of that bot's repositories and its permission there, and refreshes them before each turn. GitHub enforces those limits, so bots stay apart even though they share the App.":
+    "ボットがセッション内に GitHub リポジトリを clone できるようにします。App はすべてのボットで 1 つです。sibot はセッションごとに 1 時間で失効するトークンを発行し、それぞれをそのボットのリポジトリ 1 件とその権限に限定したうえで、ターンごとに更新します。この制限は GitHub が強制するため、App を共有していてもボット同士は分離されます。",
   "No GitHub App yet: bots can't bind repositories.":
     "GitHub App がまだありません。ボットはリポジトリを紐付けられません。",
 

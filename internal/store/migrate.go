@@ -115,11 +115,14 @@ CREATE TABLE seen_events (
 
 CREATE INDEX seen_events_by_time ON seen_events (seen_at);
 `,
-	// 2: GitHub Apps, and the repositories each bot mounts through one.
+	// 2: the GitHub App, and the repositories each bot mounts through it.
 	`
--- The private key is sealed with the master key (internal/secret).
-CREATE TABLE github_apps (
-	app_id         INTEGER PRIMARY KEY,
+-- sibot has one App: bots are kept apart by the tokens minted for each,
+-- each limited to one repository. The private key is sealed with the master
+-- key (internal/secret).
+CREATE TABLE github_app (
+	id             INTEGER PRIMARY KEY CHECK (id = 1),
+	app_id         INTEGER NOT NULL,
 	slug           TEXT    NOT NULL,
 	private_key    BLOB    NOT NULL,
 	key_id         TEXT    NOT NULL,
@@ -127,10 +130,7 @@ CREATE TABLE github_apps (
 	created_at     INTEGER NOT NULL
 ) STRICT;
 
--- At most one App per bot, so what a bot can reach is bounded by that App's
--- installations on GitHub.
-ALTER TABLE bots ADD COLUMN github_app_id INTEGER REFERENCES github_apps (app_id);
-
+-- installation_id is one of the App's installations.
 CREATE TABLE bot_repositories (
 	bot_id          TEXT    NOT NULL REFERENCES bots (id),
 	id              TEXT    NOT NULL,

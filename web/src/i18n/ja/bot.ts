@@ -95,20 +95,13 @@ export const bot: Record<string, string> = {
   "Repositories saved": "リポジトリを保存しました",
   "New sessions clone them.": "新しいセッションからクローンされます。",
   Repositories: "リポジトリ",
-  "GitHub repositories cloned into each new session before the agent starts. Optional. A bot uses one GitHub App, so it can only reach what that App is installed on. sibot issues a short-lived token from it for every session, limited to these repositories and permissions.":
-    "エージェントの起動前に、新しいセッションごとにクローンされる GitHub リポジトリです（任意）。ボットは 1 つの GitHub App を使うため、その App がインストールされた範囲にしかアクセスできません。sibot はセッションごとに、この App から短期間有効なトークンを発行します。トークンはこれらのリポジトリと権限に限定されます。",
+  "GitHub repositories cloned into each new session before the agent starts. Optional. sibot issues a short-lived token from its GitHub App for every session, limited to these repositories and permissions, so the bot reaches only what is listed here.":
+    "エージェントの起動前に、新しいセッションごとにクローンされる GitHub リポジトリです（任意）。sibot はセッションごとに GitHub App から短期間有効なトークンを発行し、これらのリポジトリと権限に限定します。そのためボットがアクセスできるのはここに挙げたものだけです。",
   "No GitHub App registered": "GitHub App が登録されていません",
   "Register it in Settings": "設定で登録",
   "An admin registers a GitHub App first; then repositories it is installed on can be bound here.":
     "まず admin が GitHub App を登録します。その後、App がインストールされたリポジトリをここで紐付けられます。",
-  "GitHub App": "GitHub App",
-  "Changing the App removes the repositories below: they belong to the current App.":
-    "App を変更すると、下のリポジトリは削除されます。これらは現在の App に属しているためです。",
-  "The bot can only bind repositories this App is installed on.":
-    "ボットに紐付けられるのは、この App がインストールされたリポジトリだけです。",
-  "Repositories removed": "リポジトリを削除しました",
-  "Add them again from the new App.": "新しい App から追加し直してください。",
-  "Choose a GitHub App": "GitHub App を選択",
+  "Couldn't read the App's installations": "App のインストール先を読み込めませんでした",
   "No repositories: sessions start with an empty workspace.":
     "リポジトリがありません。セッションは空のワークスペースで始まります。",
   Repository: "リポジトリ",
@@ -126,8 +119,7 @@ export const bot: Record<string, string> = {
   "Mount path": "マウント先",
   "Empty: {path}": "空欄の場合: {path}",
   "Add repository": "リポジトリを追加",
-  "Only repositories the chosen App is installed on are listed.":
-    "選択した App がインストールされたリポジトリだけが表示されます。",
+  "Only repositories the GitHub App is installed on are listed.":
+    "GitHub App がインストールされたリポジトリだけが表示されます。",
   "GitHub App settings": "GitHub App の設定",
-  "via {via}": "{via} 経由",
 }

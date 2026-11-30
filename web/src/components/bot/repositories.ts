@@ -24,12 +24,7 @@ const repositorySchema = z
 
 export const repositoriesSchema = z
   .object({
-    githubAppId: z.number().nullable(),
     repositories: z.array(repositorySchema),
-  })
-  .refine((v) => v.repositories.length === 0 || v.githubAppId !== null, {
-    path: ["githubAppId"],
-    message: "Choose the GitHub App these repositories come from.",
   })
   .refine(
     (v) => new Set(v.repositories.map((r) => effectiveMountPath(r.fullName, r.mountPath))).size === v.repositories.length,
@@ -57,7 +52,6 @@ export function newRepository(): RepositoryValues {
 
 export function repositoriesFromBot(b: Bot): RepositoriesValues {
   return {
-    githubAppId: b.githubAppId,
     repositories: b.repositories.map((r) => ({
       id: r.id,
       fullName: r.fullName,
@@ -70,9 +64,8 @@ export function repositoriesFromBot(b: Bot): RepositoriesValues {
   }
 }
 
-export function repositoriesToBot(v: RepositoriesValues): Pick<Bot, "githubAppId" | "repositories"> {
+export function repositoriesToBot(v: RepositoriesValues): Pick<Bot, "repositories"> {
   return {
-    githubAppId: v.repositories.length ? v.githubAppId : null,
     repositories: v.repositories.map((r) => ({
       id: r.id,
       fullName: r.fullName,

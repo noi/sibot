@@ -230,7 +230,6 @@ function OverviewTab({ bot }: { bot: Bot }) {
   const used = effectiveVersion(bot)
   const latest = latestVersion(bot)
   const net = bot.environment?.networking
-  const app = db.githubApps.find((a) => a.appId === bot.githubAppId)
 
   return (
     <div className="flex flex-col gap-6">
@@ -350,7 +349,6 @@ function OverviewTab({ bot }: { bot: Bot }) {
                         <RepositoryLabel
                           fullName={r.fullName}
                           permission={r.permission}
-                          via={app?.slug}
                           checkout={r.checkout === null ? null : r.checkout.type === "branch" ? r.checkout.name : r.checkout.sha}
                         />
                       </div>

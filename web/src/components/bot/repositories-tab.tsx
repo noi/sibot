@@ -91,14 +91,11 @@ export function RepositoriesTab({ bot }: { bot: Bot }) {
 function RepositoriesCard({ form }: { form: UseFormReturn<RepositoriesValues> }) {
   const db = useDB()
   const { lang, t } = useI18n()
-  const apps = db.githubApps
+  const app = db.githubApp
   const { control, register, formState, setValue } = form
   const repos = useFieldArray({ control, name: "repositories", keyName: "key" })
   const values = useWatch({ control, name: "repositories" })
   const errors = formState.errors.repositories
-  const appId = useWatch({ control, name: "githubAppId" })
-  const app = apps.find((a) => a.appId === appId)
-  const repoCount = (n: number) => t(n === 1 ? "{n} repository" : "{n} repositories", { n })
   const available = (app?.installations ?? []).flatMap((inst) =>
     inst.repositories.map((fullName) => ({ fullName, installation: inst })),
   )
@@ -109,12 +106,12 @@ function RepositoriesCard({ form }: { form: UseFormReturn<RepositoriesValues> })
         <CardTitle>{t("Repositories")}</CardTitle>
         <CardDescription>
           {t(
-            "GitHub repositories cloned into each new session before the agent starts. Optional. A bot uses one GitHub App, so it can only reach what that App is installed on. sibot issues a short-lived token from it for every session, limited to these repositories and permissions.",
+            "GitHub repositories cloned into each new session before the agent starts. Optional. sibot issues a short-lived token from its GitHub App for every session, limited to these repositories and permissions, so the bot reaches only what is listed here.",
           )}
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
-        {apps.length === 0 ? (
+        {!app ? (
           <EmptyState
             icon={<FolderGit2Icon />}
             title={t("No GitHub App registered")}
@@ -128,48 +125,13 @@ function RepositoriesCard({ form }: { form: UseFormReturn<RepositoriesValues> })
           </EmptyState>
         ) : (
           <>
-            <Field
-              label={t("GitHub App")}
-              error={formState.errors.githubAppId?.message}
-              hint={
-                repos.fields.length
-                  ? t("Changing the App removes the repositories below: they belong to the current App.")
-                  : t("The bot can only bind repositories this App is installed on.")
-              }
-            >
-              <Controller
-                control={control}
-                name="githubAppId"
-                render={({ field }) => (
-                  <Select
-                    value={field.value === null ? "" : String(field.value)}
-                    onValueChange={(id) => {
-                      if (Number(id) === field.value) return
-                      if (repos.fields.length) {
-                        repos.replace([])
-                        toast.info(t("Repositories removed"), { description: t("Add them again from the new App.") })
-                      }
-                      field.onChange(Number(id))
-                    }}
-                  >
-                    <SelectTrigger className="w-full md:w-1/2">
-                      <SelectValue placeholder={t("Choose a GitHub App")} />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {apps.map((a) => (
-                        <SelectItem key={a.appId} value={String(a.appId)}>
-                          {a.slug}{" "}
-                          <span className="text-muted-foreground">
-                            ·{" "}
-                            {repoCount(a.installations.reduce((n, i) => n + i.repositories.length, 0))}
-                          </span>
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                )}
-              />
-            </Field>
+            {app.error && (
+              <Alert variant="destructive">
+                <TriangleAlertIcon />
+                <AlertTitle>{t("Couldn't read the App's installations")}</AlertTitle>
+                <AlertDescription>{app.error}</AlertDescription>
+              </Alert>
+            )}
             {repos.fields.length > 0 && <SharedRepositoryWarning anyWrite={values?.some((r) => r.permission === "write") ?? false} />}
             {repos.fields.length === 0 && (
               <p className="text-muted-foreground text-sm">
@@ -315,13 +277,12 @@ function RepositoriesCard({ form }: { form: UseFormReturn<RepositoriesValues> })
                 type="button"
                 variant="outline"
                 size="sm"
-                disabled={!app}
                 onClick={() => repos.append(newRepository())}
               >
                 <PlusIcon /> {t("Add repository")}
               </Button>
               <span className="text-muted-foreground text-xs">
-                {t("Only repositories the chosen App is installed on are listed.")}{" "}
+                {t("Only repositories the GitHub App is installed on are listed.")}{" "}
                 <Link to="/settings" className="underline">
                   {t("GitHub App settings")}
                 </Link>
@@ -338,14 +299,11 @@ export function RepositoryLabel({
   fullName,
   permission,
   checkout,
-  via,
 }: {
   fullName: string
   permission: RepoPermission
   checkout: string | null
-  via?: string
 }) {
-  const { t } = useI18n()
   return (
     <span className="inline-flex flex-wrap items-center gap-1.5">
       <Mono className="text-foreground">{fullName}</Mono>
@@ -358,7 +316,6 @@ export function RepositoryLabel({
           {checkout}
         </span>
       )}
-      {via && <span className="text-muted-foreground text-xs">{t("via {via}", { via })}</span>}
     </span>
   )
 }

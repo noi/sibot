@@ -46,32 +46,34 @@ func newHarness(t *testing.T) *harness {
 	return &harness{st: st, gh: gh, ag: ag, svc: New(st, gh, ag, slog.New(slog.DiscardHandler)), bot: b.ID}
 }
 
-func TestAddApp(t *testing.T) {
+func TestSaveApp(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t)
-	if _, err := h.svc.AddApp(ctx, 42, []byte("wrong")); !errors.Is(err, ErrInvalid) {
+	if _, err := h.svc.SaveApp(ctx, 42, []byte("wrong")); !errors.Is(err, ErrInvalid) {
 		t.Errorf("wrong key: err = %v, want ErrInvalid", err)
 	}
-	if _, err := h.svc.AddApp(ctx, 41, key); !errors.Is(err, ErrInvalid) {
+	if _, err := h.svc.SaveApp(ctx, 41, key); !errors.Is(err, ErrInvalid) {
 		t.Errorf("unknown App: err = %v, want ErrInvalid", err)
 	}
-	app, err := h.svc.AddApp(ctx, 42, key)
+	app, err := h.svc.SaveApp(ctx, 42, key)
 	if err != nil || app.Slug != "sibot-acme" || len(app.Installations) != 2 || app.Error != "" {
 		t.Fatalf("AddApp = %+v, %v", app, err)
 	}
-	apps, _ := h.svc.Apps(ctx)
-	if len(apps) != 1 {
-		t.Errorf("Apps = %+v", apps)
+	if got, err := h.svc.App(ctx); err != nil || got.AppID != 42 || len(got.Installations) != 2 {
+		t.Errorf("App = %+v, %v", got, err)
 	}
 }
 
 func TestSetRepositoriesChecks(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t)
-	if _, err := h.svc.AddApp(ctx, 42, key); err != nil {
+	web := store.Repository{ID: "r1", FullName: "acme/web", InstallationID: 7, Permission: "write"}
+	if err := h.svc.SetRepositories(ctx, h.bot, []store.Repository{web}); !errors.Is(err, ErrInvalid) {
+		t.Errorf("no App registered: err = %v, want ErrInvalid", err)
+	}
+	if _, err := h.svc.SaveApp(ctx, 42, key); err != nil {
 		t.Fatal(err)
 	}
-	web := store.Repository{ID: "r1", FullName: "acme/web", InstallationID: 7, Permission: "write"}
 	for name, rs := range map[string][]store.Repository{
 		"not installed":   {{ID: "r", FullName: "acme/secret", InstallationID: 7, Permission: "read"}},
 		"wrong install":   {{ID: "r", FullName: "acme/web", InstallationID: 8, Permission: "read"}},
@@ -81,21 +83,21 @@ func TestSetRepositoriesChecks(t *testing.T) {
 		"bad commit":      {{ID: "r", FullName: "acme/web", InstallationID: 7, Permission: "read", Commit: "main"}},
 		"same mount":      {web, {ID: "r2", FullName: "acme/api", InstallationID: 7, Permission: "read", MountPath: "/workspace/web"}},
 	} {
-		if err := h.svc.SetRepositories(ctx, h.bot, 42, rs); !errors.Is(err, ErrInvalid) {
+		if err := h.svc.SetRepositories(ctx, h.bot, rs); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%s: err = %v, want ErrInvalid", name, err)
 		}
 	}
-	if err := h.svc.SetRepositories(ctx, h.bot, 99, []store.Repository{web}); !errors.Is(err, ErrInvalid) {
-		t.Errorf("unregistered App: err = %v", err)
-	}
-	if err := h.svc.SetRepositories(ctx, h.bot, 42, []store.Repository{web}); err != nil {
+	if err := h.svc.SetRepositories(ctx, h.bot, []store.Repository{web}); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.svc.SetRepositories(ctx, h.bot, 42, nil); err != nil {
+	if err := h.svc.RemoveApp(ctx); !errors.Is(err, store.ErrInUse) {
+		t.Errorf("remove the App while a bot has repositories: err = %v, want store.ErrInUse", err)
+	}
+	if err := h.svc.SetRepositories(ctx, h.bot, nil); err != nil {
 		t.Fatal(err)
 	}
-	if b, _ := h.st.GetBot(ctx, h.bot); b.GitHubAppID != 0 {
-		t.Error("no repositories, but the bot still holds the App")
+	if err := h.svc.RemoveApp(ctx); err != nil {
+		t.Errorf("remove the App: %v", err)
 	}
 }
 
@@ -105,14 +107,14 @@ func TestSetRepositoriesChecks(t *testing.T) {
 func TestTokens(t *testing.T) {
 	ctx := context.Background()
 	h := newHarness(t)
-	if _, err := h.svc.AddApp(ctx, 42, key); err != nil {
+	if _, err := h.svc.SaveApp(ctx, 42, key); err != nil {
 		t.Fatal(err)
 	}
 	rs := []store.Repository{
 		{ID: "r1", FullName: "acme/web", InstallationID: 7, Permission: "write", Branch: "main"},
 		{ID: "r2", FullName: "acme-docs/handbook", InstallationID: 8, Permission: "read", MountPath: "/docs"},
 	}
-	if err := h.svc.SetRepositories(ctx, h.bot, 42, rs); err != nil {
+	if err := h.svc.SetRepositories(ctx, h.bot, rs); err != nil {
 		t.Fatal(err)
 	}
 	br := h.svc.ForBot(h.bot)
@@ -137,7 +139,7 @@ func TestTokens(t *testing.T) {
 	before := h.ag.RepoTokens(sess.ID)
 
 	// The handbook is dropped from the bot: only web gets a new token.
-	if err := h.svc.SetRepositories(ctx, h.bot, 42, rs[:1]); err != nil {
+	if err := h.svc.SetRepositories(ctx, h.bot, rs[:1]); err != nil {
 		t.Fatal(err)
 	}
 	if err := br.Refresh(ctx, sess.ID); err != nil {
@@ -159,7 +161,7 @@ func TestNoRepositories(t *testing.T) {
 	if err != nil || len(res) != 0 {
 		t.Errorf("SessionResources = %+v, %v", res, err)
 	}
-	// No App, so no call to the API at all.
+	// No repositories, so no call to the API at all.
 	if err := h.svc.ForBot(h.bot).Refresh(ctx, "sess_missing"); err != nil {
 		t.Errorf("Refresh without repositories: %v", err)
 	}

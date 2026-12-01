@@ -74,7 +74,13 @@ export interface AgentVersion {
   systemPrompt: string
   // 0 when the prompt doesn't end with a fixed part sibot knows.
   fixedVersion: number
+  // The fixed part's language; "" when fixedVersion is 0.
+  fixedLanguage: PromptLanguage | ""
 }
+
+// The language of a bot's prompts. It belongs to the bot, not to the admin
+// UI's language, so whoever saves the bot sends the same rules.
+export type PromptLanguage = "en" | "ja"
 
 export interface BotAgent {
   id: string
@@ -85,8 +91,13 @@ export interface BotAgent {
   pinnedVersion: number | null
   // The newest version wasn't made by sibot (someone edited it in the Console).
   changedOutside: boolean
-  // The newest version doesn't have sibot's current fixed part.
+  // The newest version doesn't have sibot's current fixed part in the
+  // bot's language.
   fixedOutdated: boolean
+  language: PromptLanguage
+  // sibot's current fixed part, in language.
+  fixedPrompt: string
+  fixedVersion: number
 }
 
 export type NetworkingType = "limited" | "unrestricted"
@@ -218,8 +229,10 @@ export interface GlobalSettings {
 export interface Defaults {
   model: string
   tools: string[]
-  prompt: string
   knownTools: string[]
-  fixedPrompt: string
+  languages: PromptLanguage[]
+  // By language.
+  prompts: Record<PromptLanguage, string>
+  fixedPrompts: Record<PromptLanguage, string>
   fixedVersion: number
 }

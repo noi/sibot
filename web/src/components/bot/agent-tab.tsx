@@ -16,9 +16,9 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input } from "@/components/ui/input"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { useI18n } from "@/i18n"
-import { consoleAgentUrl, formatDate } from "@/lib/sibot"
+import { consoleAgentUrl, formatDate, LANGUAGE_NAMES } from "@/lib/sibot"
 import { actions, perform } from "@/api/store"
-import type { AgentVersion, Bot, BotAgent } from "@/api/types"
+import type { AgentVersion, Bot, BotAgent, PromptLanguage } from "@/api/types"
 
 const schema = agentFieldsSchema.extend({
   summary: z.string().trim().min(1, "Say what changed; it shows in the version history.").max(200),
@@ -26,13 +26,13 @@ const schema = agentFieldsSchema.extend({
 
 type Values = z.infer<typeof schema>
 
-function fromVersion(v: AgentVersion): Values {
-  return { model: v.model, tools: v.tools, systemPrompt: v.prompt, summary: "" }
+function fromVersion(v: AgentVersion, language: PromptLanguage): Values {
+  return { model: v.model, tools: v.tools, systemPrompt: v.prompt, language, summary: "" }
 }
 
 export function AgentTab({ bot, agent }: { bot: Bot; agent: BotAgent }) {
   const latest = agent.versions[0]
-  const form = useForm<Values>({ resolver: schemaResolver(schema), defaultValues: fromVersion(latest) })
+  const form = useForm<Values>({ resolver: schemaResolver(schema), defaultValues: fromVersion(latest, agent.language) })
   const [viewing, setViewing] = useState<AgentVersion | null>(null)
   const pinned = agent.pinnedVersion
   const { lang, t } = useI18n()
@@ -42,7 +42,14 @@ export function AgentTab({ bot, agent }: { bot: Bot; agent: BotAgent }) {
       {agent.fixedOutdated && !agent.changedOutside && (
         <Alert>
           <TriangleAlertIcon />
-          <AlertTitle>{t("sibot's fixed part is newer than v{version}'s", { version: latest.version })}</AlertTitle>
+          <AlertTitle>
+            {latest.fixedLanguage && latest.fixedLanguage !== agent.language
+              ? t("v{version} has sibot's fixed part in {language}, not in the bot's language", {
+                  version: latest.version,
+                  language: LANGUAGE_NAMES[latest.fixedLanguage],
+                })
+              : t("sibot's fixed part is newer than v{version}'s", { version: latest.version })}
+          </AlertTitle>
           <AlertDescription>
             {t("Saving makes a new version with the current fixed part. Until then, new sessions keep the old one.")}
           </AlertDescription>
@@ -92,7 +99,7 @@ export function AgentTab({ bot, agent }: { bot: Bot; agent: BotAgent }) {
               const version = await perform(() =>
                 actions.saveAgentVersion(
                   bot.id,
-                  { model: v.model, tools: v.tools, prompt: v.systemPrompt, summary: v.summary },
+                  { model: v.model, tools: v.tools, prompt: v.systemPrompt, summary: v.summary, language: v.language },
                   latest.version,
                 ),
               )
@@ -105,7 +112,7 @@ export function AgentTab({ bot, agent }: { bot: Bot; agent: BotAgent }) {
               })
             })}
           >
-            <AgentFields control={form.control} register={form.register} errors={form.formState.errors} />
+            <AgentFields control={form.control} errors={form.formState.errors} />
             <Field
               htmlFor="agent-summary"
               label={t("Change summary")}
@@ -121,7 +128,7 @@ export function AgentTab({ bot, agent }: { bot: Bot; agent: BotAgent }) {
                 type="button"
                 variant="ghost"
                 disabled={!form.formState.isDirty}
-                onClick={() => form.reset(fromVersion(latest))}
+                onClick={() => form.reset(fromVersion(latest, agent.language))}
               >
                 {t("Discard")}
               </Button>
@@ -228,6 +235,7 @@ export function AgentTab({ bot, agent }: { bot: Bot; agent: BotAgent }) {
             <div className="flex flex-col gap-3 text-sm">
               <div className="flex flex-wrap items-center gap-2">
                 <Mono className="text-foreground">{viewing.model}</Mono>
+                {viewing.fixedLanguage && <Badge variant="outline">{LANGUAGE_NAMES[viewing.fixedLanguage]}</Badge>}
                 {viewing.tools.map((tool) => (
                   <Badge key={tool} variant="secondary" className="font-mono">
                     {tool}

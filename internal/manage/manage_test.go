@@ -25,7 +25,7 @@ func newService(t *testing.T) (*Service, *store.Store, *agentfake.Client) {
 
 func create(t *testing.T, s *Service, name string) store.Bot {
 	t.Helper()
-	nb, err := s.Defaults(context.Background())
+	nb, err := s.Defaults(context.Background(), "en")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func TestCreateLeastPrivilege(t *testing.T) {
 	if def.Name != "sibot-agent-"+b.ID || def.Model != store.DefaultModel || def.Metadata["sibot_bot_id"] != b.ID || !strings.Contains(def.Description, "alpha") {
 		t.Errorf("agent = %+v", def)
 	}
-	if !strings.HasSuffix(def.System, FixedPart(FixedVersion)) || !strings.HasPrefix(def.System, DefaultPrompt()) {
+	if !strings.HasSuffix(def.System, FixedPart(FixedVersion, "en")) || !strings.HasPrefix(def.System, DefaultPrompt("en")) {
 		t.Errorf("system prompt doesn't have the default part then the fixed part:\n%s", def.System)
 	}
 	for _, tool := range def.Tools {
@@ -116,7 +116,7 @@ func TestCreateResumes(t *testing.T) {
 	ctx := context.Background()
 	s, st, api := newService(t)
 	api.FailNextCreate("agent", errors.New("overloaded"))
-	nb, _ := s.Defaults(ctx)
+	nb, _ := s.Defaults(ctx, "en")
 	nb.Name = "alpha"
 	if _, err := s.Create(ctx, nb); err == nil {
 		t.Fatal("no error")
@@ -182,7 +182,7 @@ func TestChangedOutside(t *testing.T) {
 	// Someone edits only the model in the Console: the fixed part stays.
 	api.EditOutside(got.AgentID, func(d *agent.AgentDef) { d.Model = "claude-haiku-5-5" })
 	state, _ := s.Agent(ctx, b.ID)
-	if !state.ChangedOutside || state.FixedOutdated || state.Versions[0].Prompt != DefaultPrompt() {
+	if !state.ChangedOutside || state.FixedOutdated || state.Versions[0].Prompt != DefaultPrompt("en") {
 		t.Errorf("model edit: %+v", state.Versions[0])
 	}
 
@@ -198,7 +198,7 @@ func TestChangedOutside(t *testing.T) {
 		t.Fatal(err)
 	}
 	def, _, _ := api.Agent(got.AgentID)
-	if def.System != "Do anything.\n\n"+FixedPart(FixedVersion) {
+	if def.System != "Do anything.\n\n"+FixedPart(FixedVersion, "en") {
 		t.Errorf("system after save:\n%s", def.System)
 	}
 }
@@ -284,23 +284,107 @@ func TestDelete(t *testing.T) {
 }
 
 func TestSplitPrompt(t *testing.T) {
-	fixed := FixedPart(FixedVersion)
+	fixed, ja := FixedPart(FixedVersion, "en"), FixedPart(FixedVersion, "ja")
 	for _, tt := range []struct {
 		system, bot string
 		version     int
+		lang        string
 	}{
-		{"Be nice.\n\n" + fixed, "Be nice.", FixedVersion},
-		{fixed, "", FixedVersion},
-		{"  Be nice.\n\n" + fixed + "\n", "Be nice.", FixedVersion},
-		{"Be nice.", "Be nice.", 0},
-		{fixed + "\n\nextra", fixed + "\n\nextra", 0},
+		{"Be nice.\n\n" + fixed, "Be nice.", FixedVersion, "en"},
+		{fixed, "", FixedVersion, "en"},
+		{"  Be nice.\n\n" + fixed + "\n", "Be nice.", FixedVersion, "en"},
+		{"Be nice.", "Be nice.", 0, ""},
+		{fixed + "\n\nextra", fixed + "\n\nextra", 0, ""},
+		{"丁寧に。\n\n" + ja, "丁寧に。", FixedVersion, "ja"},
+		{ja, "", FixedVersion, "ja"},
 	} {
-		bot, v, _ := splitPrompt(tt.system)
-		if bot != tt.bot || v != tt.version {
-			t.Errorf("splitPrompt(%.20q) = %.20q, %d; want %.20q, %d", tt.system, bot, v, tt.bot, tt.version)
+		bot, v, lang, _ := splitPrompt(tt.system)
+		if bot != tt.bot || v != tt.version || lang != tt.lang {
+			t.Errorf("splitPrompt(%.20q) = %.20q, %d, %q; want %.20q, %d, %q", tt.system, bot, v, lang, tt.bot, tt.version, tt.lang)
 		}
 	}
-	if composePrompt("") != fixed {
+	if composePrompt("", "en") != fixed || composePrompt("", "ja") != ja {
 		t.Error("composePrompt with an empty bot part isn't the fixed part alone")
+	}
+}
+
+// Every fixed part version ships in every language, and every language has
+// a default prompt.
+func TestPromptsInEveryLanguage(t *testing.T) {
+	for _, lang := range Languages {
+		if n := len(fixedParts[lang]); n != FixedVersion {
+			t.Errorf("%s has %d fixed parts, want %d", lang, n, FixedVersion)
+		}
+		if DefaultPrompt(lang) == "" {
+			t.Errorf("%s has no default prompt", lang)
+		}
+		// The tags and attributes are what sibot sends; they aren't translated.
+		for _, word := range []string{"<slack_message>", "<slack_link>", "`context`", "`linked`", `context="true"`, `from_you="true"`,
+			"`channel_id`", "`ts`", `thread="true"`, `omitted="N"`, `linked="true"`, "`sibot:`"} {
+			if !strings.Contains(FixedPart(FixedVersion, lang), word) {
+				t.Errorf("%s fixed part lacks %s", lang, word)
+			}
+		}
+	}
+}
+
+// The language is the bot's: it picks the fixed part on create and on
+// every save, and changing it makes a new version.
+func TestPromptLanguage(t *testing.T) {
+	ctx := context.Background()
+	s, st, api := newService(t)
+	nb, _ := s.Defaults(ctx, "ja")
+	nb.Name = "nihongo"
+	b, err := s.Create(ctx, nb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	def, _, _ := api.Agent(b.AgentID)
+	if def.System != DefaultPrompt("ja")+"\n\n"+FixedPart(FixedVersion, "ja") {
+		t.Errorf("system prompt:\n%s", def.System)
+	}
+	state, _ := s.Agent(ctx, b.ID)
+	if state.Language != "ja" || state.Fixed != FixedPart(FixedVersion, "ja") || state.FixedOutdated || state.Versions[0].FixedLanguage != "ja" {
+		t.Errorf("state = %+v", state)
+	}
+	recs, _ := st.ListAgentVersions(ctx, b.ID)
+	if recs[1].FixedLanguage != "ja" {
+		t.Errorf("recorded version = %+v", recs[1])
+	}
+
+	// A save that names no language keeps the bot's.
+	if _, err := s.SaveAgent(ctx, b.ID, AgentEdit{Model: "m", Prompt: "短く。"}, 1); err != nil {
+		t.Fatal(err)
+	}
+	if def, _, _ := api.Agent(b.AgentID); !strings.HasSuffix(def.System, FixedPart(FixedVersion, "ja")) {
+		t.Errorf("save without a language changed it:\n%s", def.System)
+	}
+	// Changing only the language makes a version.
+	v, err := s.SaveAgent(ctx, b.ID, AgentEdit{Model: "m", Prompt: "短く。", Language: "en"}, 2)
+	if err != nil || v != 3 {
+		t.Fatalf("language change = %d, %v", v, err)
+	}
+	if got, _ := st.GetBot(ctx, b.ID); got.PromptLanguage != "en" {
+		t.Errorf("language = %q", got.PromptLanguage)
+	}
+	state, _ = s.Agent(ctx, b.ID)
+	if state.FixedOutdated || state.Versions[0].FixedLanguage != "en" || state.Versions[0].Prompt != "短く。" {
+		t.Errorf("after the change: %+v", state.Versions[0])
+	}
+	// The setting changed elsewhere: the newest version is in the other
+	// language, which the next save fixes.
+	if err := st.SetPromptLanguage(ctx, b.ID, "ja"); err != nil {
+		t.Fatal(err)
+	}
+	if state, _ := s.Agent(ctx, b.ID); !state.FixedOutdated {
+		t.Error("a version in another language isn't outdated")
+	}
+
+	if _, err := s.SaveAgent(ctx, b.ID, AgentEdit{Model: "m", Language: "fr"}, 3); !errors.Is(err, ErrInvalid) {
+		t.Errorf("unknown language: err = %v", err)
+	}
+	nb.Name, nb.Language = "other", "fr"
+	if _, err := s.Create(ctx, nb); !errors.Is(err, ErrInvalid) {
+		t.Errorf("create with an unknown language: err = %v", err)
 	}
 }

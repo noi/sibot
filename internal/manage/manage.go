@@ -6,6 +6,7 @@
 package manage
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -29,6 +30,7 @@ type Store interface {
 	SaveResources(ctx context.Context, botID, agentID, environmentID, memoryStoreID string) error
 	SetPinnedVersion(ctx context.Context, botID string, version int) error
 	SetMemory(ctx context.Context, botID string, m store.MemorySettings) error
+	SetPromptLanguage(ctx context.Context, botID, lang string) error
 	RecordAgentVersion(ctx context.Context, botID string, v store.AgentVersion) error
 	ListAgentVersions(ctx context.Context, botID string) (map[int]store.AgentVersion, error)
 	GetSettings(ctx context.Context) (store.Settings, error)
@@ -85,15 +87,19 @@ type NewBot struct {
 	Tools             []string
 	// Prompt is the bot's part of the system prompt.
 	Prompt string
+	// Language is the prompts' language, one of Languages; empty is
+	// DefaultLanguage.
+	Language string
 }
 
-// Defaults are what the new bot form starts with.
-func (s *Service) Defaults(ctx context.Context) (NewBot, error) {
+// Defaults are what the new bot form starts with, for a bot whose prompts
+// are in lang.
+func (s *Service) Defaults(ctx context.Context, lang string) (NewBot, error) {
 	set, err := s.store.GetSettings(ctx)
 	if err != nil {
 		return NewBot{}, err
 	}
-	return NewBot{Model: set.DefaultModel, Tools: slices.Clone(DefaultTools), Prompt: DefaultPrompt()}, nil
+	return NewBot{Model: set.DefaultModel, Tools: slices.Clone(DefaultTools), Prompt: DefaultPrompt(lang), Language: lang}, nil
 }
 
 // Create saves a new bot, stopped and with no channels, and makes its Claude
@@ -108,7 +114,11 @@ func (s *Service) Create(ctx context.Context, nb NewBot) (store.Bot, error) {
 	if err := validateAgent(nb.Model, nb.Tools, nb.Prompt); err != nil {
 		return store.Bot{}, err
 	}
-	b, err := s.store.CreateBot(ctx, store.Bot{ID: store.NewBotID(), Name: nb.Name, Description: nb.Description})
+	nb.Language = cmp.Or(nb.Language, DefaultLanguage)
+	if !validLanguage(nb.Language) {
+		return store.Bot{}, fmt.Errorf("%w: language %q (one of %s)", ErrInvalid, nb.Language, strings.Join(Languages, ", "))
+	}
+	b, err := s.store.CreateBot(ctx, store.Bot{ID: store.NewBotID(), Name: nb.Name, Description: nb.Description, PromptLanguage: nb.Language})
 	if errors.Is(err, store.ErrNameTaken) {
 		return store.Bot{}, fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
@@ -126,7 +136,7 @@ func (s *Service) EnsureResources(ctx context.Context, id string) (store.Bot, er
 	if err != nil {
 		return store.Bot{}, err
 	}
-	nb, err := s.Defaults(ctx)
+	nb, err := s.Defaults(ctx, b.PromptLanguage)
 	if err != nil {
 		return store.Bot{}, err
 	}
@@ -175,7 +185,7 @@ func (s *Service) ensure(ctx context.Context, b store.Bot, nb NewBot) (store.Bot
 			return b, fmt.Errorf("make agent of bot %s: %w", b.ID, err)
 		}
 		if made {
-			if err := s.store.RecordAgentVersion(ctx, b.ID, store.AgentVersion{Version: ref.Version, Summary: "Created", FixedVersion: FixedVersion}); err != nil {
+			if err := s.store.RecordAgentVersion(ctx, b.ID, store.AgentVersion{Version: ref.Version, Summary: "Created", FixedVersion: FixedVersion, FixedLanguage: b.PromptLanguage}); err != nil {
 				return b, err
 			}
 		}
@@ -190,7 +200,7 @@ func (s *Service) ensure(ctx context.Context, b store.Bot, nb NewBot) (store.Bot
 func agentDef(b store.Bot, model string, tools []string, prompt string) agent.AgentDef {
 	def := agent.AgentDef{
 		Name: agentName(b.ID), Description: "sibot bot " + b.Name, Metadata: metadata(b.ID),
-		Model: model, System: composePrompt(prompt),
+		Model: model, System: composePrompt(prompt, b.PromptLanguage),
 	}
 	for _, t := range tools {
 		// sibot has no approval UI: a tool waiting for approval would stall
@@ -264,8 +274,9 @@ type Version struct {
 	// Prompt is the bot's part of the system prompt. When FixedVersion is
 	// 0 the prompt doesn't end with any fixed part sibot knows, and Prompt
 	// is all of it.
-	Prompt       string
-	FixedVersion int
+	Prompt        string
+	FixedVersion  int
+	FixedLanguage string
 }
 
 type AgentState struct {
@@ -277,9 +288,11 @@ type AgentState struct {
 	// ChangedOutside is true when the newest version wasn't made by sibot.
 	ChangedOutside bool
 	// FixedOutdated is true when the newest version doesn't have the
-	// current fixed part; the next save brings it in.
+	// current fixed part in the bot's language; the next save brings it in.
 	FixedOutdated bool
-	// Fixed is the current fixed part, shown read-only.
+	// Language is the bot's prompt language.
+	Language string
+	// Fixed is the current fixed part in Language, shown read-only.
 	Fixed        string
 	FixedVersion int
 }
@@ -300,16 +313,24 @@ func (s *Service) Agent(ctx context.Context, id string) (AgentState, error) {
 	if err != nil {
 		return AgentState{}, err
 	}
-	st := AgentState{ID: b.AgentID, Pinned: b.PinnedVersion, Fixed: FixedPart(FixedVersion), FixedVersion: FixedVersion}
+	st := AgentState{
+		ID: b.AgentID, Pinned: b.PinnedVersion, Language: b.PromptLanguage,
+		Fixed: FixedPart(FixedVersion, b.PromptLanguage), FixedVersion: FixedVersion,
+	}
 	for _, v := range api {
 		rec, by := ours[v.Version]
-		prompt, fixed, _ := splitPrompt(v.System)
-		st.Versions = append(st.Versions, Version{AgentVersion: v, BySibot: by, Summary: rec.Summary, Prompt: prompt, FixedVersion: fixed})
+		prompt, fixed, lang, _ := splitPrompt(v.System)
+		st.Versions = append(st.Versions, Version{
+			AgentVersion: v, BySibot: by, Summary: rec.Summary, Prompt: prompt, FixedVersion: fixed, FixedLanguage: lang,
+		})
 	}
 	if len(st.Versions) > 0 {
 		latest := st.Versions[0]
 		st.ChangedOutside = !latest.BySibot
-		st.FixedOutdated = latest.FixedVersion != FixedVersion
+		// Every version ships in every language, so the newest in the
+		// bot's language is FixedVersion. A version in another language
+		// (the setting changed without a save) counts as outdated too.
+		st.FixedOutdated = latest.FixedVersion != FixedVersion || latest.FixedLanguage != b.PromptLanguage
 	}
 	return st, nil
 }
@@ -320,6 +341,8 @@ type AgentEdit struct {
 	Tools   []string
 	Prompt  string
 	Summary string
+	// Language changes the bot's prompt language; empty keeps it.
+	Language string
 }
 
 // SaveAgent makes a new version of the bot's agent from e, with the current
@@ -343,9 +366,21 @@ func (s *Service) SaveAgent(ctx context.Context, id string, e AgentEdit, base in
 	if b.AgentID == "" {
 		return 0, ErrIncomplete
 	}
+	if e.Language != "" && !validLanguage(e.Language) {
+		return 0, fmt.Errorf("%w: language %q (one of %s)", ErrInvalid, e.Language, strings.Join(Languages, ", "))
+	}
+	oldLang := b.PromptLanguage
+	b.PromptLanguage = cmp.Or(e.Language, b.PromptLanguage)
 	ref, err := s.api.UpdateAgent(ctx, b.AgentID, agentDef(b, e.Model, e.Tools, e.Prompt), base)
 	if err != nil {
 		return 0, err
+	}
+	// Saved only once the agent has it, so the setting never names a
+	// language the agent's prompt isn't in.
+	if b.PromptLanguage != oldLang {
+		if err := s.store.SetPromptLanguage(ctx, id, b.PromptLanguage); err != nil {
+			return 0, err
+		}
 	}
 	if ref.Version == base {
 		return base, nil // nothing changed, so the API made no new version
@@ -354,7 +389,7 @@ func (s *Service) SaveAgent(ctx context.Context, id string, e AgentEdit, base in
 	if summary == "" {
 		summary = "Edited"
 	}
-	if err := s.store.RecordAgentVersion(ctx, id, store.AgentVersion{Version: ref.Version, Summary: summary, FixedVersion: FixedVersion}); err != nil {
+	if err := s.store.RecordAgentVersion(ctx, id, store.AgentVersion{Version: ref.Version, Summary: summary, FixedVersion: FixedVersion, FixedLanguage: b.PromptLanguage}); err != nil {
 		return 0, err
 	}
 	return ref.Version, nil

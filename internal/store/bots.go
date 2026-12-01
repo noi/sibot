@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -59,6 +60,9 @@ type Bot struct {
 	// ChannelScope and UserScope are saved with SetChannels and SetUsers.
 	// A new bot answers in no channel and to every user.
 	ChannelScope, UserScope Scope
+	// PromptLanguage is the language of the bot's prompts ("en", "ja"),
+	// set by CreateBot ("en" when empty) and SetPromptLanguage.
+	PromptLanguage string
 
 	// Set by the store.
 	CreatedAt, UpdatedAt time.Time
@@ -91,10 +95,13 @@ func (s *Store) CreateBot(ctx context.Context, b Bot) (Bot, error) {
 		return Bot{}, fmt.Errorf("store: create bot: invalid ID %q or empty name", b.ID)
 	}
 	now := s.nowMillis()
+	if b.PromptLanguage == "" {
+		b.PromptLanguage = "en"
+	}
 	_, err := s.db.ExecContext(ctx, `
-INSERT INTO bots (id, name, description, enabled, thread_idle_archive, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		b.ID, b.Name, b.Description, b.Enabled, nullDuration(b.ThreadIdleArchive), now, now)
+INSERT INTO bots (id, name, description, enabled, thread_idle_archive, prompt_language, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		b.ID, b.Name, b.Description, b.Enabled, nullDuration(b.ThreadIdleArchive), b.PromptLanguage, now, now)
 	if isUnique(err) {
 		return Bot{}, fmt.Errorf("store: create bot %q: %w", b.Name, ErrNameTaken)
 	}
@@ -133,6 +140,15 @@ func (s *Store) SetPinnedVersion(ctx context.Context, botID string, version int)
 	return expectOne(res, err, "pin bot "+botID)
 }
 
+func (s *Store) SetPromptLanguage(ctx context.Context, botID, lang string) error {
+	if lang == "" {
+		return fmt.Errorf("store: set prompt language of bot %s: empty", botID)
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE bots SET prompt_language = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL`,
+		lang, s.nowMillis(), botID)
+	return expectOne(res, err, "set prompt language of bot "+botID)
+}
+
 func (s *Store) SetMemory(ctx context.Context, botID string, m MemorySettings) error {
 	if m.Access != "read_write" && m.Access != "read_only" {
 		return fmt.Errorf("store: set memory of bot %s: access %q", botID, m.Access)
@@ -147,18 +163,20 @@ WHERE id = ? AND deleted_at IS NULL`, m.Enabled, m.Access, m.Instructions, s.now
 type AgentVersion struct {
 	Version int
 	Summary string
-	// FixedVersion is the version of sibot's fixed system prompt part the
-	// agent version was made with.
-	FixedVersion int
+	// FixedVersion and FixedLanguage are the version and language of
+	// sibot's fixed system prompt part the agent version was made with.
+	FixedVersion  int
+	FixedLanguage string
 	// Set by the store.
 	CreatedAt time.Time
 }
 
 func (s *Store) RecordAgentVersion(ctx context.Context, botID string, v AgentVersion) error {
 	_, err := s.db.ExecContext(ctx, `
-INSERT INTO agent_versions (bot_id, version, summary, fixed_version, created_at) VALUES (?, ?, ?, ?, ?)
-ON CONFLICT (bot_id, version) DO UPDATE SET summary = excluded.summary, fixed_version = excluded.fixed_version`,
-		botID, v.Version, v.Summary, v.FixedVersion, s.nowMillis())
+INSERT INTO agent_versions (bot_id, version, summary, fixed_version, fixed_language, created_at) VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT (bot_id, version) DO UPDATE SET
+	summary = excluded.summary, fixed_version = excluded.fixed_version, fixed_language = excluded.fixed_language`,
+		botID, v.Version, v.Summary, v.FixedVersion, cmp.Or(v.FixedLanguage, "en"), s.nowMillis())
 	if err != nil {
 		return fmt.Errorf("store: record version %d of bot %s: %w", v.Version, botID, err)
 	}
@@ -167,7 +185,7 @@ ON CONFLICT (bot_id, version) DO UPDATE SET summary = excluded.summary, fixed_ve
 
 // ListAgentVersions returns the versions sibot made for the bot, by version.
 func (s *Store) ListAgentVersions(ctx context.Context, botID string) (map[int]AgentVersion, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT version, summary, fixed_version, created_at FROM agent_versions WHERE bot_id = ?`, botID)
+	rows, err := s.db.QueryContext(ctx, `SELECT version, summary, fixed_version, fixed_language, created_at FROM agent_versions WHERE bot_id = ?`, botID)
 	if err != nil {
 		return nil, fmt.Errorf("store: list agent versions of bot %s: %w", botID, err)
 	}
@@ -178,7 +196,7 @@ func (s *Store) ListAgentVersions(ctx context.Context, botID string) (map[int]Ag
 			v       AgentVersion
 			created int64
 		)
-		if err := rows.Scan(&v.Version, &v.Summary, &v.FixedVersion, &created); err != nil {
+		if err := rows.Scan(&v.Version, &v.Summary, &v.FixedVersion, &v.FixedLanguage, &created); err != nil {
 			return nil, fmt.Errorf("store: list agent versions of bot %s: %w", botID, err)
 		}
 		v.CreatedAt = fromMillis(created)
@@ -195,7 +213,7 @@ func (s *Store) GetBot(ctx context.Context, id string) (Bot, error) {
 	b, err := scanBot(s.db.QueryRowContext(ctx, `
 SELECT id, name, description, enabled, thread_idle_archive, created_at, updated_at,
 	agent_id, environment_id, memory_store_id, pinned_version, memory_enabled, memory_access, memory_instructions,
-	channel_scope, user_scope
+	channel_scope, user_scope, prompt_language
 FROM bots WHERE id = ? AND deleted_at IS NULL`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Bot{}, fmt.Errorf("store: get bot %s: %w", id, ErrNotFound)
@@ -211,7 +229,7 @@ func (s *Store) ListBots(ctx context.Context) ([]Bot, error) {
 	rows, err := s.db.QueryContext(ctx, `
 SELECT id, name, description, enabled, thread_idle_archive, created_at, updated_at,
 	agent_id, environment_id, memory_store_id, pinned_version, memory_enabled, memory_access, memory_instructions,
-	channel_scope, user_scope
+	channel_scope, user_scope, prompt_language
 FROM bots WHERE deleted_at IS NULL ORDER BY created_at, id`)
 	if err != nil {
 		return nil, fmt.Errorf("store: list bots: %w", err)
@@ -273,7 +291,7 @@ func scanBot(r scanner) (Bot, error) {
 	)
 	if err := r.Scan(&b.ID, &b.Name, &b.Description, &b.Enabled, &idle, &created, &updated,
 		&b.AgentID, &b.EnvironmentID, &b.MemoryStoreID, &pinned, &b.Memory.Enabled, &b.Memory.Access, &b.Memory.Instructions,
-		&b.ChannelScope, &b.UserScope); err != nil {
+		&b.ChannelScope, &b.UserScope, &b.PromptLanguage); err != nil {
 		return Bot{}, err
 	}
 	b.PinnedVersion = int(pinned.Int64)

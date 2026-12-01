@@ -86,6 +86,7 @@ export function BotNewPage() {
         model: agent.model,
         tools: agent.tools,
         prompt: agent.systemPrompt,
+        language: agent.language,
         channelScope,
         userScope,
         slack: slack.tokens,
@@ -278,7 +279,13 @@ function AgentStep({
   const d = db.defaults
   const form = useForm<AgentFieldValues>({
     resolver: schemaResolver(agentFieldsSchema),
-    defaultValues: initial ?? { model: d?.model ?? db.settings.defaultModel, tools: d?.tools ?? [], systemPrompt: d?.prompt ?? "" },
+    // The prompts start in the UI's language; the bot keeps the choice.
+    defaultValues: initial ?? {
+      model: d?.model ?? db.settings.defaultModel,
+      tools: d?.tools ?? [],
+      systemPrompt: d?.prompts[lang] ?? "",
+      language: lang,
+    },
   })
   return (
     <Card>
@@ -303,7 +310,7 @@ function AgentStep({
       </CardHeader>
       <CardContent>
         <form className="flex flex-col gap-4" onSubmit={form.handleSubmit(onNext)}>
-          <AgentFields control={form.control} register={form.register} errors={form.formState.errors} />
+          <AgentFields control={form.control} errors={form.formState.errors} />
           <div className="flex justify-end gap-2">
             {back}
             <Button type="submit">{t("Next")}</Button>

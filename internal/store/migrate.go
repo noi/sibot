@@ -160,6 +160,16 @@ ALTER TABLE bots ADD COLUMN channel_scope TEXT NOT NULL DEFAULT 'listed' CHECK (
 ALTER TABLE bots ADD COLUMN user_scope TEXT NOT NULL DEFAULT 'all' CHECK (user_scope IN ('all', 'listed'));
 UPDATE bots SET user_scope = 'listed' WHERE id IN (SELECT bot_id FROM bot_users);
 `,
+	// 4: the language of each bot's prompts, which sibot's fixed part comes
+	// in. Bots so far were made in English. No CHECK on the values: a new
+	// language would need the table rebuilt; internal/manage checks them.
+	`
+ALTER TABLE bots ADD COLUMN prompt_language TEXT NOT NULL DEFAULT 'en';
+
+-- The language of the fixed part a version was made with, next to its
+-- version.
+ALTER TABLE agent_versions ADD COLUMN fixed_language TEXT NOT NULL DEFAULT 'en';
+`,
 }
 
 func migrate(ctx context.Context, db *sql.DB, migrations []string) error {

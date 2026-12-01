@@ -1,4 +1,4 @@
-// Package bot is sibot's thread mode: a mention in an allowed channel starts
+// Package bot answers Slack threads: a mention in an allowed channel starts
 // a Managed Agents session for that Slack thread, and later mentions in the
 // thread continue it. Messages without a mention are never answered; the
 // ones posted since the session's last turn go to the agent as context with
@@ -39,14 +39,7 @@ type Store interface {
 
 var _ Store = (*store.BotStore)(nil)
 
-// Mode is how sessions are held in a channel.
-type Mode string
-
-// ModeThread gives each thread its own session. It is the only mode so far.
-const ModeThread Mode = "thread"
-
 type Channel struct {
-	Mode Mode
 	// Session is what new sessions in the channel are created with.
 	Session SessionSpec
 }
@@ -79,10 +72,12 @@ type Config struct {
 	Chat  chat.Client
 	Store Store
 
-	// Channels are the only channels the bot answers in, by channel ID.
-	Channels map[string]Channel
-	// AllowedUsers, when not empty, are the only users the bot answers.
+	// Channels and AllChannels are where the bot answers, AllowedUsers and
+	// AllUsers whom; see Settings.
+	Channels     map[string]Channel
+	AllChannels  *SessionSpec
 	AllowedUsers []string
+	AllUsers     bool
 	// Repos is nil for a bot without repositories.
 	Repos Repos
 	// RepoRefresh is how often a running turn renews its repository
@@ -138,7 +133,11 @@ func New(cfg Config) (*Bot, error) {
 		log:         cfg.Logger,
 		threads:     map[store.ThreadKey]*threadQueue{},
 	}
-	if err := b.Reconfigure(Settings{Channels: cfg.Channels, AllowedUsers: cfg.AllowedUsers, IdleArchive: cfg.IdleArchive}); err != nil {
+	if err := b.Reconfigure(Settings{
+		Channels: cfg.Channels, AllChannels: cfg.AllChannels,
+		AllowedUsers: cfg.AllowedUsers, AllUsers: cfg.AllUsers,
+		IdleArchive: cfg.IdleArchive,
+	}); err != nil {
 		return nil, err
 	}
 	if b.sweepInt <= 0 {
@@ -158,15 +157,47 @@ func New(cfg Config) (*Bot, error) {
 
 // Settings are the parts of Config that can change while the bot runs.
 type Settings struct {
-	Channels     map[string]Channel
+	// Channels are the channels the bot answers in, by channel ID.
+	Channels map[string]Channel
+	// AllChannels, when set, also makes the bot answer in every other
+	// channel Slack delivers its mentions from (the ones it is a member
+	// of), with these sessions.
+	AllChannels *SessionSpec
+	// AllowedUsers are the users the bot answers, unless AllUsers is set.
+	// Empty without AllUsers answers no one.
 	AllowedUsers []string
+	AllUsers     bool
 	IdleArchive  time.Duration
 }
 
 type settings struct {
-	channels map[string]Channel
-	users    map[string]bool
-	idle     time.Duration
+	channels    map[string]Channel
+	allChannels *SessionSpec
+	users       map[string]bool
+	allUsers    bool
+	idle        time.Duration
+}
+
+// channel says how the bot answers in the channel, if it does.
+func (s *settings) channel(id string) (Channel, bool) {
+	if ch, ok := s.channels[id]; ok {
+		return ch, true
+	}
+	if s.allChannels != nil {
+		return Channel{Session: *s.allChannels}, true
+	}
+	return Channel{}, false
+}
+
+func (s *settings) answers(userID string) bool {
+	return s.allUsers || s.users[userID]
+}
+
+func checkSpec(s SessionSpec) error {
+	if s.Agent.ID == "" || s.EnvironmentID == "" {
+		return errors.New("session agent and environment are required")
+	}
+	return nil
 }
 
 // Reconfigure replaces the bot's settings without dropping its connection.
@@ -178,19 +209,24 @@ func (b *Bot) Reconfigure(s Settings) error {
 	}
 	channels := make(map[string]Channel, len(s.Channels))
 	for id, ch := range s.Channels {
-		if ch.Mode != ModeThread {
-			return fmt.Errorf("bot: channel %s: unsupported mode %q", id, ch.Mode)
-		}
-		if ch.Session.Agent.ID == "" || ch.Session.EnvironmentID == "" {
-			return fmt.Errorf("bot: channel %s: session agent and environment are required", id)
+		if err := checkSpec(ch.Session); err != nil {
+			return fmt.Errorf("bot: channel %s: %w", id, err)
 		}
 		channels[id] = ch
+	}
+	var all *SessionSpec
+	if s.AllChannels != nil {
+		if err := checkSpec(*s.AllChannels); err != nil {
+			return fmt.Errorf("bot: all channels: %w", err)
+		}
+		spec := *s.AllChannels
+		all = &spec
 	}
 	users := make(map[string]bool, len(s.AllowedUsers))
 	for _, u := range s.AllowedUsers {
 		users[u] = true
 	}
-	b.settings.Store(&settings{channels: channels, users: users, idle: s.IdleArchive})
+	b.settings.Store(&settings{channels: channels, allChannels: all, users: users, allUsers: s.AllUsers, idle: s.IdleArchive})
 	return nil
 }
 
@@ -233,11 +269,11 @@ func (b *Bot) handle(ctx context.Context, m chat.Inbound) {
 
 func (b *Bot) allowed(ctx context.Context, log *slog.Logger, m chat.Inbound) bool {
 	set := b.settings.Load()
-	if _, ok := set.channels[m.ChannelID]; !ok {
+	if _, ok := set.channel(m.ChannelID); !ok {
 		log.InfoContext(ctx, "bot: ignoring message in a channel that isn't one of the bot's")
 		return false
 	}
-	if len(set.users) > 0 && !set.users[m.UserID] {
+	if !set.answers(m.UserID) {
 		log.InfoContext(ctx, "bot: ignoring message from a user the bot doesn't answer")
 		return false
 	}

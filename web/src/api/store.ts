@@ -13,6 +13,9 @@ import type {
   GlobalSettings,
   Networking,
   RepositoryBinding,
+  Scope,
+  SlackChannels,
+  SlackUser,
   Thread,
 } from "./types"
 
@@ -196,7 +199,8 @@ export interface NewBot {
   model: string
   tools: string[]
   prompt: string
-  channels: AllowedChannel[]
+  channelScope: Scope
+  userScope: Scope
   slack: Tokens
 }
 
@@ -237,13 +241,20 @@ export const actions = {
 
   testSlack: (id: string) => request<AuthTest>("POST", bot(id, "/slack/test")),
 
-  async setChannels(id: string, channels: AllowedChannel[]) {
-    return putBot(await request<Bot>("PUT", bot(id, "/channels"), channels))
+  async setChannels(id: string, scope: Scope, channels: AllowedChannel[]) {
+    return putBot(await request<Bot>("PUT", bot(id, "/channels"), { scope, channels }))
   },
 
-  async setUsers(id: string, users: AllowedUser[]) {
-    return putBot(await request<Bot>("PUT", bot(id, "/users"), users))
+  async setUsers(id: string, scope: Scope, users: AllowedUser[]) {
+    return putBot(await request<Bot>("PUT", bot(id, "/users"), { scope, users }))
   },
+
+  // The server reuses a listing for a minute; reload asks it to list again.
+  listSlackChannels: (id: string, reload = false) =>
+    request<SlackChannels>("GET", bot(id, `/slack/channels${reload ? "?reload=true" : ""}`)),
+
+  listSlackUsers: (id: string, reload = false) =>
+    request<SlackUser[]>("GET", bot(id, `/slack/users${reload ? "?reload=true" : ""}`)),
 
   // baseVersion is the version the edit started from; the API refuses the
   // save if the agent has moved on since.

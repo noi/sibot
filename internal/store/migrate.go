@@ -144,6 +144,22 @@ CREATE TABLE bot_repositories (
 	UNIQUE (bot_id, full_name)
 ) STRICT;
 `,
+	// 3: an explicit scope for channels and users, so that removing the last
+	// listed one never widens access; and no per-channel mode, which only
+	// ever had one value.
+	`
+ALTER TABLE bot_channels DROP COLUMN mode;
+
+-- 'all' answers in every channel the bot is a member of; 'listed' only in
+-- bot_channels, so in none while that is empty. Existing bots keep their
+-- list.
+ALTER TABLE bots ADD COLUMN channel_scope TEXT NOT NULL DEFAULT 'listed' CHECK (channel_scope IN ('all', 'listed'));
+
+-- Likewise for bot_users. An empty list used to mean everyone, so the bots
+-- that have one become 'listed' and the rest stay 'all'.
+ALTER TABLE bots ADD COLUMN user_scope TEXT NOT NULL DEFAULT 'all' CHECK (user_scope IN ('all', 'listed'));
+UPDATE bots SET user_scope = 'listed' WHERE id IN (SELECT bot_id FROM bot_users);
+`,
 }
 
 func migrate(ctx context.Context, db *sql.DB, migrations []string) error {

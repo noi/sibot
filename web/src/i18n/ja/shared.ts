@@ -15,17 +15,35 @@ export const shared: Record<string, string> = {
   // allow-lists
   Add: "追加",
   "This bot answers no one": "このボットは誰にも応答しません",
-  "No channel is allowed yet, so mentions are ignored everywhere. Add a channel to open the bot to it.":
-    "許可チャンネルがまだないため、どこでメンションされても無視されます。チャンネルを追加すると、そのチャンネルでボットが使えるようになります。",
   Channel: "チャンネル",
-  Mode: "モード",
-  "Only thread mode exists for now": "現在はスレッドモードのみです",
-  "thread (1 thread = 1 session)": "thread（1 スレッド = 1 セッション）",
   "Remove #{name}": "#{name} を削除",
   "Remove @{name}": "@{name} を削除",
-  "Everyone in the allowed channels": "許可チャンネルの全員",
-  "With no users listed, anyone who can post in an allowed channel can talk to the bot. Add users to limit it to them.":
-    "許可ユーザーが未登録の場合、許可チャンネルに投稿できる人なら誰でもボットと会話できます。ユーザーを追加すると、そのユーザーだけに制限されます。",
+  "Where the bot answers mentions.": "ボットがメンションに応答する場所です。",
+  "Only these channels": "指定したチャンネルだけ",
+  "All channels the bot is in": "ボットが参加しているすべてのチャンネル",
+  "With none listed, the bot answers no one.": "1 つも指定しないと、ボットは誰にも応答しません。",
+  "Invite the bot to a channel in Slack to open it there.": "Slack でボットをチャンネルに招待すると、そのチャンネルで使えるようになります。",
+  "The bot isn't in any channel yet.": "ボットはまだどのチャンネルにも参加していません。",
+  "Now: {names}.": "現在: {names}。",
+  "Search the bot's channels": "ボットのチャンネルを検索",
+  "Private channels aren't offered: the Slack app lacks the groups:read scope.":
+    "Slack アプリに groups:read スコープがないため、プライベートチャンネルは候補に出ません。",
+  "No channel is listed, so mentions are ignored everywhere. Pick a channel to open the bot to it.":
+    "チャンネルが 1 つも指定されていないため、どこでメンションされても無視されます。チャンネルを選ぶと、そのチャンネルでボットが使えるようになります。",
+  "bot not in channel": "ボット未参加",
+  "Slack sends the bot nothing from a channel it isn't in.": "参加していないチャンネルのメッセージは、Slack からボットに届きません。",
+  "Whom the bot answers, in the channels above.": "上のチャンネルで、ボットが応答する相手です。",
+  "Only these users": "指定したユーザーだけ",
+  "All users": "すべてのユーザー",
+  "Anyone who can post in the bot's channels.": "ボットのチャンネルに投稿できる人なら誰でも。",
+  "Search the workspace's people": "ワークスペースのメンバーを検索",
+  "No user is listed, so every mention is ignored. Pick users to let them talk to the bot.":
+    "ユーザーが 1 人も指定されていないため、すべてのメンションが無視されます。ユーザーを選ぶと、その人がボットと会話できるようになります。",
+  "Not among the workspace's active people": "ワークスペースの有効なメンバーにいません",
+  "No matches": "一致するものがありません",
+  "Reload from Slack": "Slack から読み込み直す",
+  "Couldn't list from Slack": "Slack から一覧を取得できませんでした",
+  "Couldn't list from Slack: {error}": "Slack から一覧を取得できませんでした: {error}",
 
   // slack
   "Copy manifest": "マニフェストをコピー",
@@ -158,13 +176,6 @@ export const shared: Record<string, string> = {
   "Slack rejected the tokens": "Slack がトークンを受け付けませんでした",
   "Tokens ok": "トークンを確認しました",
   App: "アプリ",
-  "Channel ID": "チャンネル ID",
-  "User ID": "ユーザー ID",
-  "name (optional)": "名前（任意）",
-  "A channel ID starts with C (or G) and has only uppercase letters and digits.":
-    "チャンネル ID は C（または G）で始まり、英大文字と数字だけでできています。",
-  "A user ID starts with U (or W) and has only uppercase letters and digits.":
-    "ユーザー ID は U（または W）で始まり、英大文字と数字だけでできています。",
   "Made outside sibot": "sibot の外で作成",
   "This bot's part. sibot adds its fixed part after it; see below.":
     "このボット固有の部分です。sibot が後ろに固定部分を付けます（下を参照）。",

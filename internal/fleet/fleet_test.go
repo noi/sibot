@@ -86,7 +86,7 @@ func (h *harness) addBot(name string, enabled bool, channels ...string) string {
 	for _, c := range channels {
 		chs = append(chs, store.Channel{ID: c})
 	}
-	if err := h.st.SetChannels(ctx, b.ID, chs); err != nil {
+	if err := h.st.SetChannels(ctx, b.ID, store.ScopeListed, chs); err != nil {
 		h.t.Fatal(err)
 	}
 	return b.ID
@@ -225,7 +225,7 @@ func TestReload(t *testing.T) {
 		t.Fatalf("answered with no channels: %d turns", n)
 	}
 
-	if err := h.st.SetChannels(context.Background(), id, []store.Channel{{ID: "C1"}}); err != nil {
+	if err := h.st.SetChannels(context.Background(), id, store.ScopeListed, []store.Channel{{ID: "C1"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.fleet.Reload(context.Background(), id); err != nil {
@@ -239,6 +239,29 @@ func TestReload(t *testing.T) {
 	if made != 1 {
 		t.Errorf("Reload reconnected: %d connections", made)
 	}
+
+	// Scopes: every channel the bot is in, then a user list nobody is on.
+	ctx := context.Background()
+	if err := h.st.SetChannels(ctx, id, store.ScopeAll, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.fleet.Reload(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	h.mention("alpha", "C9", "1.3")
+	h.waitFor("a turn in an unlisted channel", func() bool { return len(h.ag.Turns()) == 2 })
+	if err := h.st.SetUsers(ctx, id, store.ScopeListed, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.fleet.Reload(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	h.mention("alpha", "C9", "1.4")
+	time.Sleep(20 * time.Millisecond)
+	if n := len(h.ag.Turns()); n != 2 {
+		t.Errorf("answered with an empty user list: %d turns", n)
+	}
+
 	if err := h.fleet.Reload(context.Background(), store.NewBotID()); err != nil {
 		t.Errorf("Reload of a bot that isn't running: %v", err)
 	}

@@ -56,10 +56,24 @@ type Bot struct {
 	PinnedVersion int
 	// Memory is saved with SetMemory.
 	Memory MemorySettings
+	// ChannelScope and UserScope are saved with SetChannels and SetUsers.
+	// A new bot answers in no channel and to every user.
+	ChannelScope, UserScope Scope
 
 	// Set by the store.
 	CreatedAt, UpdatedAt time.Time
 }
+
+// Scope says whom a bot answers: everyone, or only those listed. Under
+// ScopeListed an empty list means no one.
+type Scope string
+
+const (
+	ScopeAll    Scope = "all"
+	ScopeListed Scope = "listed"
+)
+
+func (s Scope) valid() bool { return s == ScopeAll || s == ScopeListed }
 
 // MemorySettings are how the bot's memory store is attached to its sessions. The
 // store always exists; only an enabled one is attached.
@@ -89,6 +103,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?)`,
 	}
 	b.CreatedAt, b.UpdatedAt = fromMillis(now), fromMillis(now)
 	b.Memory = MemorySettings{Access: "read_write"}
+	b.ChannelScope, b.UserScope = ScopeListed, ScopeAll
 	return b, nil
 }
 
@@ -179,7 +194,8 @@ func (s *Store) ListAgentVersions(ctx context.Context, botID string) (map[int]Ag
 func (s *Store) GetBot(ctx context.Context, id string) (Bot, error) {
 	b, err := scanBot(s.db.QueryRowContext(ctx, `
 SELECT id, name, description, enabled, thread_idle_archive, created_at, updated_at,
-	agent_id, environment_id, memory_store_id, pinned_version, memory_enabled, memory_access, memory_instructions
+	agent_id, environment_id, memory_store_id, pinned_version, memory_enabled, memory_access, memory_instructions,
+	channel_scope, user_scope
 FROM bots WHERE id = ? AND deleted_at IS NULL`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Bot{}, fmt.Errorf("store: get bot %s: %w", id, ErrNotFound)
@@ -194,7 +210,8 @@ FROM bots WHERE id = ? AND deleted_at IS NULL`, id))
 func (s *Store) ListBots(ctx context.Context) ([]Bot, error) {
 	rows, err := s.db.QueryContext(ctx, `
 SELECT id, name, description, enabled, thread_idle_archive, created_at, updated_at,
-	agent_id, environment_id, memory_store_id, pinned_version, memory_enabled, memory_access, memory_instructions
+	agent_id, environment_id, memory_store_id, pinned_version, memory_enabled, memory_access, memory_instructions,
+	channel_scope, user_scope
 FROM bots WHERE deleted_at IS NULL ORDER BY created_at, id`)
 	if err != nil {
 		return nil, fmt.Errorf("store: list bots: %w", err)
@@ -255,7 +272,8 @@ func scanBot(r scanner) (Bot, error) {
 		created, updated int64
 	)
 	if err := r.Scan(&b.ID, &b.Name, &b.Description, &b.Enabled, &idle, &created, &updated,
-		&b.AgentID, &b.EnvironmentID, &b.MemoryStoreID, &pinned, &b.Memory.Enabled, &b.Memory.Access, &b.Memory.Instructions); err != nil {
+		&b.AgentID, &b.EnvironmentID, &b.MemoryStoreID, &pinned, &b.Memory.Enabled, &b.Memory.Access, &b.Memory.Instructions,
+		&b.ChannelScope, &b.UserScope); err != nil {
 		return Bot{}, err
 	}
 	b.PinnedVersion = int(pinned.Int64)
@@ -379,13 +397,14 @@ type User struct {
 	ID, Name string
 }
 
-// SetChannels replaces the bot's channels.
-func (s *Store) SetChannels(ctx context.Context, botID string, chs []Channel) error {
+// SetChannels sets where the bot answers. The list is kept under ScopeAll
+// too, so switching back to ScopeListed brings it back.
+func (s *Store) SetChannels(ctx context.Context, botID string, scope Scope, chs []Channel) error {
 	rows := make([][2]string, len(chs))
 	for i, c := range chs {
 		rows[i] = [2]string{c.ID, c.Name}
 	}
-	return s.replaceList(ctx, "bot_channels", "channel_id", botID, rows)
+	return s.replaceList(ctx, "bot_channels", "channel_id", "channel_scope", botID, scope, rows)
 }
 
 func (s *Store) ListChannels(ctx context.Context, botID string) ([]Channel, error) {
@@ -397,14 +416,13 @@ func (s *Store) ListChannels(ctx context.Context, botID string) ([]Channel, erro
 	return out, err
 }
 
-// SetUsers replaces the users the bot answers. Empty means everyone in its
-// channels.
-func (s *Store) SetUsers(ctx context.Context, botID string, users []User) error {
+// SetUsers sets whom the bot answers, as SetChannels does where.
+func (s *Store) SetUsers(ctx context.Context, botID string, scope Scope, users []User) error {
 	rows := make([][2]string, len(users))
 	for i, u := range users {
 		rows[i] = [2]string{u.ID, u.Name}
 	}
-	return s.replaceList(ctx, "bot_users", "user_id", botID, rows)
+	return s.replaceList(ctx, "bot_users", "user_id", "user_scope", botID, scope, rows)
 }
 
 func (s *Store) ListUsers(ctx context.Context, botID string) ([]User, error) {
@@ -416,14 +434,20 @@ func (s *Store) ListUsers(ctx context.Context, botID string) ([]User, error) {
 	return out, err
 }
 
-// table and idCol are constants from this file, never input.
-func (s *Store) replaceList(ctx context.Context, table, idCol, botID string, rows [][2]string) error {
+// table, idCol and scopeCol are constants from this file, never input.
+func (s *Store) replaceList(ctx context.Context, table, idCol, scopeCol, botID string, scope Scope, rows [][2]string) error {
+	if !scope.valid() {
+		return fmt.Errorf("store: set %s of bot %s: scope %q", table, botID, scope)
+	}
 	return s.tx(ctx, "set "+table+" of bot "+botID, func(tx *sql.Tx) error {
-		var n int
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM bots WHERE id = ? AND deleted_at IS NULL`, botID).Scan(&n); err != nil {
+		res, err := tx.ExecContext(ctx, `UPDATE bots SET `+scopeCol+` = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL`,
+			scope, s.nowMillis(), botID)
+		if err != nil {
 			return err
 		}
-		if n == 0 {
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
 			return ErrNotFound
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE bot_id = ?`, botID); err != nil {

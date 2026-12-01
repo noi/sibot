@@ -76,6 +76,21 @@ type harness struct {
 	gh    *repofake.Client
 	// verifyErr makes every token check fail.
 	verifyErr error
+
+	mu sync.Mutex
+	// chats are the Slack clients made so far, by bot token.
+	chats map[string]*chatfake.Client
+}
+
+func (h *harness) chat(botToken string) *chatfake.Client {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	c, ok := h.chats[botToken]
+	if !ok {
+		c = chatfake.New()
+		h.chats[botToken] = c
+	}
+	return c
 }
 
 func newHarness(t *testing.T) *harness {
@@ -86,12 +101,12 @@ func newHarness(t *testing.T) *harness {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	h := &harness{t: t, st: st, ag: agentfake.New(), fleet: &fakeFleet{running: map[string]bool{}}, gh: repofake.New()}
+	h := &harness{t: t, st: st, ag: agentfake.New(), fleet: &fakeFleet{running: map[string]bool{}}, gh: repofake.New(), chats: map[string]*chatfake.Client{}}
 	s := New(Config{
 		Store: st, Manage: manage.New(st, h.ag, h.ag, nil), Repos: repos.New(st, h.gh, h.ag, slog.New(slog.DiscardHandler)),
 		Fleet: h.fleet, Agent: h.ag,
 		NewChat: func(tok store.SlackTokens) (chat.Client, error) {
-			c := chatfake.New()
+			c := h.chat(tok.BotToken)
 			c.SetIdentity(chat.Identity{TeamID: "T1", TeamName: "Sandbox", TeamDomain: "sandbox", BotUserID: "U0BOT", BotUserName: "bot", AppID: "A-" + strings.TrimPrefix(tok.BotToken, "xoxb-")}, h.verifyErr)
 			return c, nil
 		},
@@ -191,7 +206,8 @@ func TestCreateBot(t *testing.T) {
 		t.Fatalf("get: %d %s", code, body)
 	}
 	for _, want := range []string{`"complete":true`, `"status":"stopped"`, `"teamId":"T1"`, `"botTokenSet":true`,
-		`"type":"limited"`, `"allowedHosts":[]`, `"enabled":false`, `"prompt":"Be brief."`, `"id":"C0GENERAL"`} {
+		`"type":"limited"`, `"allowedHosts":[]`, `"enabled":false`, `"prompt":"Be brief."`, `"id":"C0GENERAL"`,
+		`"channelScope":"listed"`, `"userScope":"all"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("bot JSON lacks %s:\n%s", want, body)
 		}
@@ -221,9 +237,109 @@ func TestCreateBot(t *testing.T) {
 		t.Errorf("bad tokens: %d %s", code, body)
 	}
 
+	h.verifyErr = nil
+	code, body = h.do("POST", "/api/bots", map[string]any{
+		"name": "delta", "model": "m", "channelScope": "all", "userScope": "listed",
+		"slack": map[string]string{"botToken": "xoxb-delta", "appToken": "xapp-delta"},
+	})
+	if code != http.StatusCreated || !strings.Contains(body, `"channelScope":"all"`) || !strings.Contains(body, `"userScope":"listed"`) {
+		t.Errorf("create with scopes: %d %s", code, body)
+	}
+	agents = h.ag.AgentCount()
+	code, body = h.do("POST", "/api/bots", map[string]any{
+		"name": "eps", "model": "m", "channelScope": "some",
+		"slack": map[string]string{"botToken": "xoxb-eps", "appToken": "xapp-eps"},
+	})
+	if code != http.StatusBadRequest || h.ag.AgentCount() != agents {
+		t.Errorf("unknown scope: %d %s", code, body)
+	}
+
 	code, body = h.do("POST", "/api/bots", map[string]any{"name": "x", "unknown": 1})
 	if code != http.StatusBadRequest {
 		t.Errorf("unknown field: %d %s", code, body)
+	}
+}
+
+// The directory lists what the bot's Slack app sees, and reuses it for a
+// while: users.list is rate limited tightly.
+func TestSlackDirectory(t *testing.T) {
+	h := newHarness(t)
+	id := h.create("alpha")
+	c := h.chat("xoxb-alpha")
+	c.SetConversation(chat.Conversation{ID: "C0GENERAL", Name: "general", IsMember: true})
+	c.SetConversation(chat.Conversation{ID: "G0OPS", Name: "ops", IsPrivate: true, IsMember: true})
+	c.SetConversation(chat.Conversation{ID: "C0OTHER", Name: "other"})
+	c.SetUser(chat.User{ID: "U0ALICE", Name: "alice", DisplayName: "Alice"})
+	c.SetUser(chat.User{ID: "U0HELPER", Name: "helper", IsBot: true})
+
+	code, body := h.do("GET", "/api/bots/"+id+"/slack/channels", nil)
+	want := `{"channels":[{"id":"C0GENERAL","name":"general","isPrivate":false},{"id":"G0OPS","name":"ops","isPrivate":true}],"includesPrivate":true}`
+	if code != http.StatusOK || strings.TrimSpace(body) != want {
+		t.Errorf("channels: %d %s", code, body)
+	}
+	code, body = h.do("GET", "/api/bots/"+id+"/slack/users", nil)
+	if code != http.StatusOK || strings.TrimSpace(body) != `[{"id":"U0ALICE","name":"alice","displayName":"Alice"}]` {
+		t.Errorf("users: %d %s", code, body)
+	}
+
+	calls := c.DirectoryCalls()
+	c.SetConversation(chat.Conversation{ID: "C0NEW", Name: "new", IsMember: true})
+	h.do("GET", "/api/bots/"+id+"/slack/channels", nil)
+	// Too fresh to list again, even when asked.
+	h.do("GET", "/api/bots/"+id+"/slack/channels?reload=true", nil)
+	if c.DirectoryCalls() != calls {
+		t.Errorf("listed again within the cache's lifetime: %d calls, want %d", c.DirectoryCalls(), calls)
+	}
+	// New tokens drop what the old ones listed.
+	if code, body := h.do("PUT", "/api/bots/"+id+"/slack", map[string]string{"botToken": "xoxb-alpha", "appToken": "xapp-alpha"}); code != http.StatusOK {
+		t.Fatalf("tokens: %d %s", code, body)
+	}
+	if _, body := h.do("GET", "/api/bots/"+id+"/slack/channels", nil); !strings.Contains(body, "C0NEW") {
+		t.Errorf("after new tokens: %s", body)
+	}
+
+	c.SetDirectoryErr(errors.New("ratelimited"))
+	if code, body := h.do("GET", "/api/bots/"+id+"/slack/users", nil); code == http.StatusOK || !strings.Contains(body, "ratelimited") {
+		t.Errorf("failed listing: %d %s", code, body)
+	}
+	if code, _ := h.do("GET", "/api/bots/"+id+"/slack/channels", nil); code != http.StatusOK {
+		t.Errorf("cached channels while Slack fails: %d", code)
+	}
+	if code, _ := h.do("GET", "/api/bots/"+store.NewBotID()+"/slack/users", nil); code != http.StatusNotFound {
+		t.Errorf("missing bot: %d", code)
+	}
+}
+
+func TestDirectoryCache(t *testing.T) {
+	now := time.Unix(0, 0)
+	d := newDirectory()
+	d.now = func() time.Time { return now }
+	calls := 0
+	fetch := func(context.Context) (int, error) { calls++; return calls, nil }
+	get := func(reload bool) int {
+		v, err := cached(d, context.Background(), "b1", "users", reload, fetch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	if get(false) != 1 || get(true) != 1 {
+		t.Error("refetched within the minimum age")
+	}
+	now = now.Add(directoryMinAge)
+	if get(false) != 1 {
+		t.Error("refetched within the TTL without a reload")
+	}
+	if get(true) != 2 {
+		t.Error("reload after the minimum age didn't refetch")
+	}
+	now = now.Add(directoryTTL)
+	if get(false) != 3 {
+		t.Error("didn't refetch after the TTL")
+	}
+	d.forget("b1")
+	if get(false) != 4 {
+		t.Error("didn't refetch after forget")
 	}
 }
 
@@ -267,11 +383,20 @@ func TestEditBot(t *testing.T) {
 	if code != http.StatusOK || !strings.Contains(body, `"access":"read_only"`) {
 		t.Errorf("memory: %d %s", code, body)
 	}
-	if code, _ := h.do("PUT", "/api/bots/"+id+"/channels", []map[string]string{{"id": "not-a-channel"}}); code != http.StatusBadRequest {
+	if code, _ := h.do("PUT", "/api/bots/"+id+"/channels", map[string]any{"scope": "listed", "channels": []map[string]string{{"id": "not-a-channel"}}}); code != http.StatusBadRequest {
 		t.Errorf("bad channel: %d", code)
 	}
-	if code, body := h.do("PUT", "/api/bots/"+id+"/users", []map[string]string{{"id": "U0ALICE", "name": "alice"}}); code != http.StatusOK || !strings.Contains(body, `"U0ALICE"`) {
+	if code, _ := h.do("PUT", "/api/bots/"+id+"/channels", map[string]any{"channels": []map[string]string{}}); code != http.StatusBadRequest {
+		t.Errorf("channels without a scope: %d", code)
+	}
+	if code, body := h.do("PUT", "/api/bots/"+id+"/channels", map[string]any{"scope": "all", "channels": []map[string]string{}}); code != http.StatusOK || !strings.Contains(body, `"channelScope":"all","channels":[]`) {
+		t.Errorf("all channels: %d %s", code, body)
+	}
+	if code, body := h.do("PUT", "/api/bots/"+id+"/users", map[string]any{"scope": "listed", "users": []map[string]string{{"id": "U0ALICE", "name": "alice"}}}); code != http.StatusOK || !strings.Contains(body, `"userScope":"listed","users":[{"id":"U0ALICE"`) {
 		t.Errorf("users: %d %s", code, body)
+	}
+	if code, _ := h.do("PUT", "/api/bots/"+id+"/users", map[string]any{"scope": "some", "users": []map[string]string{}}); code != http.StatusBadRequest {
+		t.Errorf("unknown scope: %d", code)
 	}
 	h.fleet.mu.Lock()
 	reloads := len(h.fleet.reloads)

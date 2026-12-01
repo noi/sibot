@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -495,6 +496,49 @@ func TestMigrateFailureRollsBack(t *testing.T) {
 	}
 	if n != 0 {
 		t.Error("table b from the failed step exists")
+	}
+}
+
+// Bots from before migration 3 keep whom they answered: their channel list
+// stays the only channels, and a user list, when they had one, the only
+// users.
+func TestMigrateScopes(t *testing.T) {
+	ctx := context.Background()
+	db := openRaw(t, filepath.Join(t.TempDir(), "m.db"))
+	if err := migrate(ctx, db, migrations[:2]); err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`INSERT INTO bots (id, name, created_at, updated_at) VALUES ('a', 'open', 0, 0), ('b', 'closed', 0, 0)`,
+		`INSERT INTO bot_channels (bot_id, channel_id, name, mode) VALUES ('a', 'C1', 'general', 'thread')`,
+		`INSERT INTO bot_users (bot_id, user_id, name) VALUES ('b', 'U1', 'alice')`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := migrate(ctx, db, migrations); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string][2]string{}
+	rows, err := db.Query(`SELECT id, channel_scope, user_scope FROM bots`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id, ch, us string
+		if err := rows.Scan(&id, &ch, &us); err != nil {
+			t.Fatal(err)
+		}
+		got[id] = [2]string{ch, us}
+	}
+	if want := map[string][2]string{"a": {"listed", "all"}, "b": {"listed", "listed"}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("scopes after migration = %v, want %v", got, want)
+	}
+	var name string
+	if err := db.QueryRow(`SELECT name FROM bot_channels WHERE bot_id = 'a'`).Scan(&name); err != nil || name != "general" {
+		t.Errorf("channel after migration: %q, %v", name, err)
 	}
 }
 

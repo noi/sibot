@@ -76,7 +76,6 @@ type memoryJSON struct {
 type channelJSON struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
-	Mode string `json:"mode"`
 }
 
 type userJSON struct {
@@ -111,7 +110,9 @@ type botJSON struct {
 	Agent         *agentJSON       `json:"agent"`
 	Environment   *environmentJSON `json:"environment"`
 	Memory        *memoryJSON      `json:"memory"`
+	ChannelScope  store.Scope      `json:"channelScope"`
 	Channels      []channelJSON    `json:"channels"`
+	UserScope     store.Scope      `json:"userScope"`
 	Users         []userJSON       `json:"users"`
 	Repositories  []repositoryJSON `json:"repositories"`
 	// ThreadIdleArchive is null when the bot inherits the global default.
@@ -130,7 +131,9 @@ func (s *Server) botView(ctx context.Context, b store.Bot) botJSON {
 		ID: b.ID, Name: b.Name, Description: b.Description, Enabled: b.Enabled,
 		Status: string(st.State), StatusMessage: st.Message,
 		Complete:     b.AgentID != "" && b.EnvironmentID != "" && b.MemoryStoreID != "",
+		ChannelScope: b.ChannelScope,
 		Channels:     []channelJSON{},
+		UserScope:    b.UserScope,
 		Users:        []userJSON{},
 		Repositories: []repositoryJSON{},
 		Problems:     []string{},
@@ -160,7 +163,7 @@ func (s *Server) botView(ctx context.Context, b store.Bot) botJSON {
 	}
 	if chs, err := s.cfg.Store.ListChannels(ctx, b.ID); err == nil {
 		for _, c := range chs {
-			v.Channels = append(v.Channels, channelJSON{ID: c.ID, Name: c.Name, Mode: "thread"})
+			v.Channels = append(v.Channels, channelJSON{ID: c.ID, Name: c.Name})
 		}
 	} else {
 		problem("channels", err)

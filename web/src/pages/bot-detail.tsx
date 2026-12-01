@@ -33,12 +33,12 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { useI18n } from "@/i18n"
+import { ctx, useI18n } from "@/i18n"
 import { consoleAgentUrl, formatDate, validateIdleArchive } from "@/lib/sibot"
 import { actions, effectiveVersion, latestVersion, perform, useDB } from "@/api/store"
 import type { AllowedChannel, AllowedUser, Bot } from "@/api/types"
 
-const TABS = ["overview", "agent", "environment", "memory", "repositories", "access", "slack", "settings"] as const
+const TABS = ["overview", "agent", "environment", "memory", "repositories", "access", "slack", "others"] as const
 
 export function BotDetailPage() {
   const { id } = useParams()
@@ -82,7 +82,7 @@ export function BotDetailPage() {
         actions={<RunControls bot={bot} />}
       />
       <Tabs value={tab} onValueChange={(v) => setParams({ tab: v }, { replace: true })}>
-        <TabsList className="mb-4 h-auto flex-wrap">
+        <TabsList variant="segmented" className="mb-4">
           <TabsTrigger value="overview">{t("Overview")}</TabsTrigger>
           <TabsTrigger value="agent">
             {t("Agent")}
@@ -96,14 +96,14 @@ export function BotDetailPage() {
             {t("Repositories")} <Badge variant="secondary">{bot.repositories.length}</Badge>
           </TabsTrigger>
           <TabsTrigger value="access">
-            {t("Access")}
+            {t(ctx("bot tab", "Access"))}
             {bot.channels.length === 0 && <CircleAlertIcon className="text-muted-foreground" />}
           </TabsTrigger>
           <TabsTrigger value="slack">
             {t("Slack app")}
             {bot.credentials.authTest?.ok === false && <CircleAlertIcon className="text-destructive" />}
           </TabsTrigger>
-          <TabsTrigger value="settings">{t("Settings")}</TabsTrigger>
+          <TabsTrigger value="others">{t("Others")}</TabsTrigger>
         </TabsList>
         <TabsContent value="overview">
           <OverviewTab bot={bot} />
@@ -154,8 +154,8 @@ export function BotDetailPage() {
         <TabsContent value="slack">
           <SlackTab bot={bot} />
         </TabsContent>
-        <TabsContent value="settings">
-          <SettingsTab bot={bot} globalIdle={db.settings.threadIdleArchive} />
+        <TabsContent value="others">
+          <OthersTab bot={bot} globalIdle={db.settings.threadIdleArchive} />
         </TabsContent>
       </Tabs>
     </>
@@ -168,7 +168,7 @@ function RunControls({ bot }: { bot: Bot }) {
   const stopped = !bot.enabled
   return (
     <Button
-      variant="outline"
+      variant={stopped ? "start" : "stop"}
       disabled={busy || (stopped && (!bot.complete || !bot.workspace))}
       title={stopped && !bot.workspace ? t("Save the Slack tokens first") : undefined}
       onClick={async () => {
@@ -514,7 +514,7 @@ const settingsSchema = z
     if (err) ctx.addIssue({ code: "custom", path: ["threadIdleArchive"], message: err })
   })
 
-function SettingsTab({ bot, globalIdle }: { bot: Bot; globalIdle: string }) {
+function OthersTab({ bot, globalIdle }: { bot: Bot; globalIdle: string }) {
   const navigate = useNavigate()
   const { lang, t } = useI18n()
   const form = useForm<z.infer<typeof settingsSchema>>({

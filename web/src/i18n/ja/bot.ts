@@ -1,3 +1,5 @@
+import { ctx } from "../index"
+
 export const bot: Record<string, string> = {
   // agent-fields
   Model: "モデル",
@@ -73,7 +75,7 @@ export const bot: Record<string, string> = {
   "Memory on for new sessions": "新しいセッションでメモリをオンにしました",
   "Memory off for new sessions": "新しいセッションでメモリをオフにしました",
   "Attach the memory store to new sessions": "新しいセッションにメモリストアを接続する",
-  Access: "アクセス",
+  [ctx("memory access", "Access")]: "権限",
   Instructions: "指示",
   "Tells the agent what to keep in memory and how to use it.": "何を記憶し、どう使うかをエージェントに指示します。",
   Save: "保存",

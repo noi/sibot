@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState, type ReactNode } from "react"
 
-import { Ctx, type T } from "./index"
+import { Ctx, englishOf, type T } from "./index"
 import { ja } from "./ja"
 import { currentLang, storeLang, type Lang } from "./lang"
 
@@ -20,7 +20,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     storeLang(l)
     setLangState(l)
   }, [])
-  const t = useCallback<T>((en, vars) => interpolate(lang === "ja" ? (ja[en] ?? en) : en, vars), [lang])
+  const t = useCallback<T>((en, vars) => interpolate((lang === "ja" ? ja[en] : undefined) ?? englishOf(en), vars), [lang])
   const value = useMemo(() => ({ lang, setLang, t }), [lang, setLang, t])
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }

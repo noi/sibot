@@ -25,6 +25,12 @@
     --color-input: var(--input);
     --color-border: var(--border);
     --color-destructive: var(--destructive);
+    --color-start: var(--start);
+    --color-start-soft: var(--start-soft);
+    --color-start-ink: var(--start-ink);
+    --color-stop: var(--stop);
+    --color-stop-soft: var(--stop-soft);
+    --color-stop-ink: var(--stop-ink);
     --color-accent-foreground: var(--accent-foreground);
     --color-accent: var(--accent);
     --color-muted-foreground: var(--muted-foreground);
@@ -64,6 +70,13 @@
     --accent: oklch(0.97 0 0);
     --accent-foreground: oklch(0.205 0 0);
     --destructive: oklch(0.577 0.245 27.325);
+    /* Start/Stop are tinted, not solid: solid red stays for destructive actions. */
+    --start: oklch(0.6 0.15 150);
+    --start-soft: oklch(0.95 0.05 150);
+    --start-ink: oklch(0.45 0.13 150);
+    --stop: oklch(0.577 0.215 27);
+    --stop-soft: oklch(0.95 0.04 27);
+    --stop-ink: oklch(0.5 0.19 27);
     --border: oklch(0.922 0 0);
     --input: oklch(0.922 0 0);
     --ring: oklch(0.708 0 0);
@@ -99,6 +112,12 @@
     --accent: oklch(0.269 0 0);
     --accent-foreground: oklch(0.985 0 0);
     --destructive: oklch(0.704 0.191 22.216);
+    --start: oklch(0.62 0.15 150);
+    --start-soft: oklch(0.3 0.07 150);
+    --start-ink: oklch(0.82 0.14 150);
+    --stop: oklch(0.6 0.2 25);
+    --stop-soft: oklch(0.3 0.08 25);
+    --stop-ink: oklch(0.8 0.13 25);
     --border: oklch(1 0 0 / 10%);
     --input: oklch(1 0 0 / 15%);
     --ring: oklch(0.556 0 0);

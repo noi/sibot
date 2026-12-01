@@ -26,7 +26,7 @@ export function SettingsPage() {
   const { t } = useI18n()
   return (
     <>
-      <PageHeader title={t("Settings")} description={t("Global defaults. Each bot can override them on its Settings tab.")} />
+      <PageHeader title={t("Settings")} description={t("Global defaults. Each bot can override them on its Others tab.")} />
       <div className="flex max-w-3xl flex-col gap-6">
         {db.loaded && <DefaultsCard key={JSON.stringify(db.settings)} settings={db.settings} />}
         <GitHubAppCard />

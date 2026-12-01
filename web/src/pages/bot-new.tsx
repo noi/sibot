@@ -153,7 +153,7 @@ export function BotNewPage() {
             <CardTitle>{t("Slack app")}</CardTitle>
             <CardDescription>
               {t(
-                "Create the app from the manifest, then paste its two tokens. sibot runs auth.test with the bot token to find the workspace.",
+                "Create the app with the button, then paste its two tokens. sibot runs auth.test with the bot token to find the workspace.",
               )}{" "}
               {lang === "ja" ? (
                 <>

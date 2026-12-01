@@ -137,9 +137,11 @@ Pass it as a file with `SIBOT_MASTER_KEY_FILE` (systemd `LoadCredential`, Docker
 
 ## Slack app setup
 
-Each bot is its own Slack app: an app has one bot user, and Socket Mode would split one app's events between two bots. The admin UI refuses a second bot on an app another bot already uses. Its new bot form gives an app manifest to start from.
+Each bot is its own Slack app: an app has one bot user, and Socket Mode would split one app's events between two bots. The admin UI refuses a second bot on an app another bot already uses. Its new bot form has a "Create the Slack app" button that opens Slack's create-app page with the bot's manifest filled in, so you only pick the workspace and click Create. The bot's Slack app tab has the same button for recreating the app. The manifest itself is under "Show the manifest", to paste by hand (Create New App → From a manifest).
 
 Create the app in a sandbox workspace, not your company's. sibot receives events over Socket Mode, so it needs no public URL.
+
+The manifest sets up everything below except the two tokens, which Slack makes you create by hand: the app token under Basic Information → App-Level Tokens, and the bot token by installing the app (Install App).
 
 1. **Socket Mode**: turn it on, and create an App-Level Token with the `connections:write` scope (Basic Information → App-Level Tokens). This is the app token (`xapp-…`).
 2. **Bot token scopes** (OAuth & Permissions → Scopes → Bot Token Scopes):
@@ -149,7 +151,7 @@ Create the app in a sandbox workspace, not your company's. sibot receives events
    - `channels:history`: read the thread when mentioned (`conversations.replies`), and linked messages (`conversations.history`), in public channels (`groups:history` for private ones)
    - `channels:read`: check a linked channel before reading it: whether the bot is in it and which workspace it belongs to (`conversations.info`), and whether the person who posted the link is a member (`conversations.members`), and list the bot's channels to pick from (`users.conversations`), in public channels (`groups:read` for private ones)
 
-   The manifest from the new bot form asks for all of these. `groups:read` is the only one sibot can do without: private channels then aren't offered to pick from, and links to them aren't read.
+   The manifest asks for all of these. `groups:read` is the only one sibot can do without: private channels then aren't offered to pick from, and links to them aren't read.
 
    Install the app to get the bot token (`xoxb-…`). Reinstall after changing scopes.
 

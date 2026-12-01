@@ -33,8 +33,8 @@ export const pages: Record<string, string> = {
   "e.g. support-bot": "例: support-bot",
   Description: "説明",
   "Optional. Shown in Slack's app directory.": "任意。Slack のアプリディレクトリに表示されます。",
-  "Create the app from the manifest, then paste its two tokens. sibot runs auth.test with the bot token to find the workspace.":
-    "マニフェストからアプリを作成し、2 つのトークンを貼り付けてください。sibot はボットトークンで auth.test を実行してワークスペースを特定します。",
+  "Create the app with the button, then paste its two tokens. sibot runs auth.test with the bot token to find the workspace.":
+    "ボタンからアプリを作成し、2 つのトークンを貼り付けてください。sibot はボットトークンで auth.test を実行してワークスペースを特定します。",
   "1. Create the app": "1. アプリを作成",
   "2. Paste the tokens": "2. トークンを貼り付け",
   Workspace: "ワークスペース",
@@ -101,9 +101,9 @@ export const pages: Record<string, string> = {
   "Write-only. Saving replaces the stored token and reconnects the bot.":
     "書き込み専用です。保存すると保存済みのトークンを置き換え、ボットを再接続します。",
   "Tokens saved": "トークンを保存しました",
-  "Slack app manifest": "Slack アプリのマニフェスト",
-  "Use this to create or recreate the Slack app for this bot.":
-    "このボットの Slack アプリを作成または再作成するときに使います。",
+  "Recreate the Slack app": "Slack アプリを作り直す",
+  "Only needed to replace this bot's Slack app, for example after it was deleted. The new app comes with new tokens.":
+    "このボットの Slack アプリを削除した場合など、作り直すときだけ使います。新しいアプリのトークンは新しくなります。",
   "Thread settings": "スレッドの設定",
   "Overrides of the global defaults for this bot.": "このボットでグローバルのデフォルト値を上書きします。",
   "Settings saved": "設定を保存しました",

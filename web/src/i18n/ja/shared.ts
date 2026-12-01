@@ -46,6 +46,10 @@ export const shared: Record<string, string> = {
   "Couldn't list from Slack: {error}": "Slack から一覧を取得できませんでした: {error}",
 
   // slack
+  "Create the Slack app": "Slack アプリを作成",
+  "Show the manifest": "マニフェストを表示",
+  "To paste it yourself: api.slack.com/apps → Create New App → From a manifest.":
+    "自分で貼り付ける場合: api.slack.com/apps → Create New App → From a manifest",
   "Copy manifest": "マニフェストをコピー",
   "Save tokens": "トークンを保存",
   Set: "設定済み",

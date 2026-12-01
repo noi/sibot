@@ -39,6 +39,12 @@ export function slackManifest(name: string, description: string) {
   }
 }
 
+// Opens Slack's create-app flow with the manifest filled in; the user only
+// picks the workspace. Compact JSON keeps the URL short.
+export function slackCreateAppURL(name: string, description: string): string {
+  return "https://api.slack.com/apps?new_app=1&manifest_json=" + encodeURIComponent(JSON.stringify(slackManifest(name, description)))
+}
+
 // Bare hostname, optionally with a leading "*." wildcard. No scheme, port or path.
 const HOST_RE = /^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/
 

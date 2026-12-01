@@ -9,44 +9,66 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { useI18n } from "@/i18n"
-import { formatDate, slackManifest } from "@/lib/sibot"
+import { formatDate, slackCreateAppURL, slackManifest } from "@/lib/sibot"
 import type { SlackCredentials } from "@/api/types"
 
-export function ManifestBox({ name, description }: { name: string; description: string }) {
+// tokensPlace says where step 4 sends the tokens: the form next to it when
+// creating a bot, the Tokens card when recreating an existing bot's app.
+export function ManifestBox({
+  name,
+  description,
+  tokensPlace = "here",
+}: {
+  name: string
+  description: string
+  tokensPlace?: "here" | "tokens card"
+}) {
   const json = JSON.stringify(slackManifest(name, description), null, 2)
   const { lang, t } = useI18n()
-  const link = (
-    <a href="https://api.slack.com/apps?new_app=1" target="_blank" rel="noreferrer" className="underline">
-      api.slack.com/apps <ExternalLinkIcon className="inline size-3" />
-    </a>
-  )
   return (
-    <div className="flex flex-col gap-2">
-      <div className="relative">
-        <pre className="bg-muted max-h-80 overflow-auto rounded-lg p-4 font-mono text-xs leading-relaxed">{json}</pre>
-        <div className="absolute top-2 right-2">
-          <CopyButton value={json} label={t("Copy manifest")} />
-        </div>
+    <div className="flex flex-col gap-3">
+      <div>
+        <Button asChild>
+          <a href={slackCreateAppURL(name, description)} target="_blank" rel="noreferrer">
+            {t("Create the Slack app")} <ExternalLinkIcon />
+          </a>
+        </Button>
       </div>
       <ol className="text-muted-foreground list-decimal space-y-1 pl-5 text-xs">
         {lang === "ja" ? (
           <>
-            <li>{link} を開き、Create New App → From a manifest でこの JSON を貼り付けます。</li>
-            <li>アプリをワークスペースにインストールし、Bot User OAuth Token（xoxb-）をコピーします。</li>
+            <li>ボタンを押し、ワークスペースを選んで Create を押します。</li>
             <li>
               Basic Information → App-Level Tokens で <Mono>connections:write</Mono> を持つトークン（xapp-）を作成します。
             </li>
+            <li>Install App でワークスペースにインストールし、Bot User OAuth Token（xoxb-）をコピーします。</li>
+            <li>{tokensPlace === "here" ? "2 つのトークンをここに貼り付けます。" : "2 つのトークンを「トークン」に貼り付けて保存します。"}</li>
           </>
         ) : (
           <>
-            <li>Open {link} → Create New App → From a manifest, and paste this JSON.</li>
-            <li>Install the app to the workspace and copy the Bot User OAuth Token (xoxb-).</li>
+            <li>Press the button, pick the workspace, and click Create.</li>
             <li>
               Under Basic Information → App-Level Tokens, create a token with <Mono>connections:write</Mono> (xapp-).
             </li>
+            <li>Under Install App, install the app to the workspace and copy the Bot User OAuth Token (xoxb-).</li>
+            <li>{tokensPlace === "here" ? "Paste both tokens here." : "Paste both tokens under Tokens and save."}</li>
           </>
         )}
       </ol>
+      <details className="text-xs">
+        <summary className="text-muted-foreground hover:text-foreground cursor-pointer select-none">
+          {t("Show the manifest")}
+        </summary>
+        <p className="text-muted-foreground mt-2">
+          {t("To paste it yourself: api.slack.com/apps → Create New App → From a manifest.")}
+        </p>
+        <div className="relative mt-2">
+          <pre className="bg-muted max-h-80 overflow-auto rounded-lg p-4 font-mono text-xs leading-relaxed">{json}</pre>
+          <div className="absolute top-2 right-2">
+            <CopyButton value={json} label={t("Copy manifest")} />
+          </div>
+        </div>
+      </details>
     </div>
   )
 }

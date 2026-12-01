@@ -471,11 +471,13 @@ function SlackTab({ bot }: { bot: Bot }) {
       </div>
       <Card className="min-w-0">
         <CardHeader>
-          <CardTitle>{t("Slack app manifest")}</CardTitle>
-          <CardDescription>{t("Use this to create or recreate the Slack app for this bot.")}</CardDescription>
+          <CardTitle>{t("Recreate the Slack app")}</CardTitle>
+          <CardDescription>
+            {t("Only needed to replace this bot's Slack app, for example after it was deleted. The new app comes with new tokens.")}
+          </CardDescription>
         </CardHeader>
         <CardContent>
-          <ManifestBox name={bot.name} description={bot.description} />
+          <ManifestBox name={bot.name} description={bot.description} tokensPlace="tokens card" />
         </CardContent>
       </Card>
     </div>

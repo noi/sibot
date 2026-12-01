@@ -2,7 +2,6 @@ package slack
 
 import (
 	"context"
-	"fmt"
 	"net/url"
 	"strings"
 
@@ -18,14 +17,14 @@ import (
 func (c *Client) Verify(ctx context.Context) (chat.Identity, error) {
 	auth, err := c.api.AuthTestContext(ctx)
 	if err != nil {
-		return chat.Identity{}, fmt.Errorf("slack auth.test with the bot token: %w", err)
+		return chat.Identity{}, apiError("auth.test with the bot token", err)
 	}
 	bot, err := c.api.GetBotInfoContext(ctx, slack.GetBotInfoParameters{Bot: auth.BotID})
 	if err != nil {
-		return chat.Identity{}, fmt.Errorf("slack bots.info %s: %w", auth.BotID, err)
+		return chat.Identity{}, apiError("bots.info "+auth.BotID, err)
 	}
 	if _, _, err := c.api.StartSocketModeContext(ctx); err != nil {
-		return chat.Identity{}, fmt.Errorf("slack apps.connections.open with the app token: %w", err)
+		return chat.Identity{}, apiError("apps.connections.open with the app token", err)
 	}
 	id := chat.Identity{
 		TeamID:      auth.TeamID,

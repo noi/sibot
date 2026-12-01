@@ -30,7 +30,7 @@ import (
 func (c *Client) Run(ctx context.Context, h chat.Handler) error {
 	auth, err := c.api.AuthTestContext(ctx)
 	if err != nil {
-		return fmt.Errorf("slack auth.test: %w", err)
+		return apiError("auth.test", err)
 	}
 	c.botUserID, c.botID = auth.UserID, auth.BotID
 	if u, err := url.Parse(auth.URL); err == nil {

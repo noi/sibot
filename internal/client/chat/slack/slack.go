@@ -97,7 +97,7 @@ func (c *Client) Post(ctx context.Context, channelID, threadTS string, content c
 	opts = append(opts, slack.MsgOptionDisableLinkUnfurl(), slack.MsgOptionDisableMediaUnfurl())
 	ch, ts, err := c.api.PostMessageContext(ctx, channelID, opts...)
 	if err != nil {
-		return chat.MessageRef{}, fmt.Errorf("slack chat.postMessage to %s: %w", channelID, err)
+		return chat.MessageRef{}, apiError("chat.postMessage to "+channelID, err)
 	}
 	return chat.MessageRef{ChannelID: ch, TS: ts}, nil
 }
@@ -108,7 +108,7 @@ func (c *Client) Update(ctx context.Context, ref chat.MessageRef, content chat.C
 		return fmt.Errorf("slack chat.update: %w", err)
 	}
 	if _, _, _, err := c.api.UpdateMessageContext(ctx, ref.ChannelID, ref.TS, opts...); err != nil {
-		return fmt.Errorf("slack chat.update %s/%s: %w", ref.ChannelID, ref.TS, err)
+		return apiError("chat.update "+ref.ChannelID+"/"+ref.TS, err)
 	}
 	return nil
 }
@@ -116,7 +116,7 @@ func (c *Client) Update(ctx context.Context, ref chat.MessageRef, content chat.C
 func (c *Client) GetUser(ctx context.Context, userID string) (chat.User, error) {
 	u, err := c.api.GetUserInfoContext(ctx, userID)
 	if err != nil {
-		return chat.User{}, fmt.Errorf("slack users.info %s: %w", userID, err)
+		return chat.User{}, apiError("users.info "+userID, err)
 	}
 	// Slack shows real_name when display_name is unset.
 	display := u.Profile.DisplayName

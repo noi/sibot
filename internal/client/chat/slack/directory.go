@@ -50,7 +50,7 @@ func (c *Client) joinedChannels(ctx context.Context, types []string) ([]chat.Con
 			return err
 		})
 		if err != nil {
-			return nil, fmt.Errorf("slack users.conversations: %w", err)
+			return nil, apiError("users.conversations", err)
 		}
 		for _, ch := range page {
 			out = append(out, chat.Conversation{
@@ -82,7 +82,7 @@ func (c *Client) ListUsers(ctx context.Context) ([]chat.User, error) {
 			return out, nil
 		}
 		if err != nil {
-			return nil, fmt.Errorf("slack users.list: %w", err)
+			return nil, apiError("users.list", err)
 		}
 		for _, u := range p.Users {
 			// Slackbot is neither a bot nor an app user by these flags.
@@ -116,9 +116,4 @@ func retryRateLimited(ctx context.Context, call func() error) error {
 		case <-t.C:
 		}
 	}
-}
-
-func isMissingScope(err error) bool {
-	var se slack.SlackErrorResponse
-	return errors.As(err, &se) && se.Err == "missing_scope"
 }

@@ -147,9 +147,13 @@ Create the app in a sandbox workspace, not your company's. sibot receives events
    - `chat:write`: post and update replies
    - `users:read`: look up who wrote a message, and list the workspace's people to pick from (`users.list`, Tier 2)
    - `channels:history`: read the thread when mentioned (`conversations.replies`), and linked messages (`conversations.history`), in public channels (`groups:history` for private ones)
-   - `channels:read`: check a linked channel before reading it: whether the bot is in it and which workspace it belongs to (`conversations.info`), and whether the person who posted the link is a member (`conversations.members`), and list the bot's channels to pick from (`users.conversations`), in public channels (`groups:read` for private ones; without it, private channels aren't offered)
+   - `channels:read`: check a linked channel before reading it: whether the bot is in it and which workspace it belongs to (`conversations.info`), and whether the person who posted the link is a member (`conversations.members`), and list the bot's channels to pick from (`users.conversations`), in public channels (`groups:read` for private ones)
+
+   The manifest from the new bot form asks for all of these. `groups:read` is the only one sibot can do without: private channels then aren't offered to pick from, and links to them aren't read.
 
    Install the app to get the bot token (`xoxb-…`). Reinstall after changing scopes.
+
+   An app made from an older manifest lacks `channels:read` and `groups:read`, so the Access tab can't list its channels (`missing_scope (needed: channels:read)`) and links aren't read. Add both under Bot Token Scopes and reinstall the app (OAuth & Permissions → Reinstall to Workspace); the bot token normally stays the same.
 
    `conversations.replies`, `conversations.history` and `conversations.info` are Tier 3 methods for an app installed in its own workspace, `conversations.members` Tier 4. Slack limits the history methods much more tightly for apps distributed outside the Marketplace; sibot isn't meant to be distributed that way. The membership check pages through the linked channel's members and stops at the poster, so it costs one call per 1,000 members; a channel of over 20,000 is treated as one the poster isn't in. The bot doesn't ask for any `im:` or `mpim:` scope, so it can't look at DMs or group DMs.
 3. **Event subscriptions** (Event Subscriptions → Subscribe to bot events): `app_mention` only. The bot doesn't need the `message.*` events: it reads a thread when it's mentioned. If an older setup subscribed to `message.channels` / `message.groups` / `message.im`, remove them; the bot drops those events, but Slack keeps sending them.

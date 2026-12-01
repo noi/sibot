@@ -2,7 +2,6 @@ package slack
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/slack-go/slack"
 
@@ -43,7 +42,7 @@ func (c *Client) ListReplies(ctx context.Context, channelID, rootTS, oldest, lat
 	for range repliesMaxPages {
 		msgs, more, cursor, err := c.api.GetConversationRepliesContext(ctx, params)
 		if err != nil {
-			return nil, fmt.Errorf("slack conversations.replies %s/%s: %w", channelID, rootTS, err)
+			return nil, apiError("conversations.replies "+channelID+"/"+rootTS, err)
 		}
 		for _, m := range msgs {
 			// The root comes first on every page, whatever oldest says.

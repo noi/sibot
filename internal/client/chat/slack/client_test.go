@@ -507,3 +507,11 @@ func TestVerifyBadToken(t *testing.T) {
 		t.Errorf("err = %v, want invalid_auth", err)
 	}
 }
+
+func TestGetUserMissingScope(t *testing.T) {
+	s := newStubSlack(t, map[string]string{"users.info": `{"ok":false,"error":"missing_scope","needed":"users:read"}`})
+	_, err := s.client(t, Config{}).GetUser(context.Background(), "U0ALICE")
+	if want := "slack users.info U0ALICE: missing_scope (needed: users:read)"; err == nil || err.Error() != want {
+		t.Errorf("err = %v, want %q", err, want)
+	}
+}

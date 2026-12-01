@@ -22,7 +22,7 @@ const (
 func (c *Client) GetConversation(ctx context.Context, channelID string) (chat.Conversation, error) {
 	ch, err := c.api.GetConversationInfoContext(ctx, &slack.GetConversationInfoInput{ChannelID: channelID})
 	if err != nil {
-		return chat.Conversation{}, fmt.Errorf("slack conversations.info %s: %w", channelID, err)
+		return chat.Conversation{}, apiError("conversations.info "+channelID, err)
 	}
 	return chat.Conversation{
 		ID:       ch.ID,
@@ -41,7 +41,7 @@ func (c *Client) HasMember(ctx context.Context, channelID, userID string) (bool,
 	for range membersMaxPages {
 		ids, cursor, err := c.api.GetUsersInConversationContext(ctx, params)
 		if err != nil {
-			return false, fmt.Errorf("slack conversations.members %s: %w", channelID, err)
+			return false, apiError("conversations.members "+channelID, err)
 		}
 		for _, id := range ids {
 			if id == userID {
@@ -64,7 +64,7 @@ func (c *Client) GetMessage(ctx context.Context, channelID, ts string) (chat.Mes
 		ChannelID: channelID, Latest: ts, Oldest: ts, Inclusive: true, Limit: 1,
 	})
 	if err != nil {
-		return chat.Message{}, fmt.Errorf("slack conversations.history %s/%s: %w", channelID, ts, err)
+		return chat.Message{}, apiError("conversations.history "+channelID+"/"+ts, err)
 	}
 	for _, m := range res.Messages {
 		if m.Timestamp == ts && replySubtypes[m.SubType] && m.Text != "" {

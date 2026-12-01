@@ -85,3 +85,18 @@ func TestListUsers(t *testing.T) {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
 }
+
+// Without channels:read, the fallback fails too, and the error names the
+// scope to add.
+func TestListJoinedChannelsWithoutChannelsRead(t *testing.T) {
+	s := newStubSlack(t, map[string]string{
+		"users.conversations": `{"ok":false,"error":"missing_scope","needed":"channels:read","provided":"chat:write,users:read"}`,
+	})
+	_, _, err := s.client(t, Config{}).ListJoinedChannels(context.Background())
+	if want := "slack users.conversations: missing_scope (needed: channels:read)"; err == nil || err.Error() != want {
+		t.Errorf("err = %v, want %q", err, want)
+	}
+	if !isMissingScope(err) {
+		t.Errorf("isMissingScope(%v) = false", err)
+	}
+}

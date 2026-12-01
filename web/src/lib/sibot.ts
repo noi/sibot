@@ -3,7 +3,8 @@ import type { Bot, PromptLanguage, Thread } from "@/api/types"
 
 // Slack app manifest for one sibot bot: Socket Mode and app_mention only. The
 // history scopes are for reading the thread with conversations.replies when
-// mentioned, not for receiving message events.
+// mentioned, not for receiving message events. Keep the scopes in step with
+// README's "Slack app setup".
 export function slackManifest(name: string, description: string) {
   return {
     display_information: {
@@ -19,6 +20,8 @@ export function slackManifest(name: string, description: string) {
           "app_mentions:read",
           "channels:history",
           "groups:history",
+          "channels:read",
+          "groups:read",
           "chat:write",
           "users:read",
         ],

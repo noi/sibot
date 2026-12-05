@@ -40,6 +40,7 @@ import {
 } from "@/components/ui/sidebar"
 import { useI18n, type Lang } from "@/i18n"
 import { useDB } from "@/api/store"
+import { FirstLoad } from "@/components/app/load-state"
 
 const slackNav = [
   { to: "/bots", label: "Bots", icon: BotIcon },
@@ -225,7 +226,9 @@ export function AppLayout() {
           </div>
         </header>
         <main className="mx-auto w-full max-w-5xl min-w-0 p-4 md:p-6">
-          <Outlet />
+          <FirstLoad>
+            <Outlet />
+          </FirstLoad>
         </main>
       </SidebarInset>
     </SidebarProvider>

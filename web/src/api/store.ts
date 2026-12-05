@@ -24,7 +24,11 @@ import type {
 // goes to the API first; the cache takes what the API answers, never a guess.
 
 export interface DB {
+  // True once a reload has succeeded. Until then the lists are empty because
+  // nothing has come yet, not because sibot has nothing, and the screens
+  // say so instead of showing them.
   loaded: boolean
+  // What the last request that failed said, until one succeeds.
   error: string | null
   bots: Bot[]
   threads: Thread[]
@@ -96,6 +100,9 @@ interface StatusJSON {
 }
 
 async function pollStatus() {
+  // A status poll succeeding before the first load would clear that load's
+  // error with nothing to show for it.
+  if (!db.loaded) return
   try {
     const st = await request<StatusJSON[]>("GET", "status")
     const by = new Map(st.map((s) => [s.id, s]))
@@ -174,7 +181,7 @@ export function reload(): Promise<void> {
         githubApp,
       }))
     } catch (e) {
-      apply((d) => ({ ...d, loaded: true, error: e instanceof Error ? e.message : String(e) }))
+      apply((d) => ({ ...d, error: e instanceof Error ? e.message : String(e) }))
     } finally {
       if (gen === generation) reloading = null
     }

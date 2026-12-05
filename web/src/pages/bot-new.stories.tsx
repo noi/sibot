@@ -88,7 +88,8 @@ export const LongInput = meta.story({
     nameStep(canvasElement, "a-bot-with-the-longest-name-allowed", "A description that goes on and on. ".repeat(4).trim()),
 })
 
-// Loading the defaults never finishes; the wizard still opens.
+// Loading never finishes, so the wizard, which starts from the defaults,
+// doesn't open.
 export const Loading = meta.story(serve(pendingApi))
 
 export const ApiError = meta.story(serve(() => failingApi()))

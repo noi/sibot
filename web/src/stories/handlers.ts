@@ -199,6 +199,23 @@ export function failingApi(status = 500, error = "store: database is locked", pa
   return paths.map((p) => http.all(api(p), () => HttpResponse.json({ error }, { status })))
 }
 
+// Each request is answered by the handlers after these the first time and
+// fails from then on, status polls always: the first load succeeds and the
+// reloads after it fail, as when sibot goes away while a screen is open.
+export function failingAfterFirst(status = 500, error = "store: database is locked"): HttpHandler[] {
+  const seen = new Set<string>()
+  return [
+    http.all(api("*"), ({ request }) => {
+      const key = `${request.method} ${new URL(request.url).pathname}`
+      if (!seen.has(key) && !key.endsWith("/api/status")) {
+        seen.add(key)
+        return
+      }
+      return HttpResponse.json({ error }, { status })
+    }),
+  ]
+}
+
 // No request ever answers, to show what the screens show while loading.
 export function pendingApi(): HttpHandler[] {
   return [

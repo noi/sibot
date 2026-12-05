@@ -40,3 +40,4 @@ deploy/.terraform/
 *.tfstate.*
 *.tfvars
 !*.tfvars.example
+deploy/deploy.env

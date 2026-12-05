@@ -1,6 +1,7 @@
 project_id    = "my-sibot-project"
 region        = "asia-northeast1"
 admin_members = ["user:you@example.com"]
+deployers     = ["user:you@example.com"]
 
 # After the Claude Console's federation rule exists (second apply):
 # anthropic = {

@@ -237,8 +237,47 @@ func script(evs ...agent.Event) agentfake.Responder {
 	return func(agent.SessionID, agent.UserMessage) []agent.Event { return evs }
 }
 
+// heldAgent delivers a turn's events up to the first MessageDone, then holds
+// the stream until release is closed. The fake sends a whole turn at once, so
+// without the hold the turn can end before the reply's first in-progress edit
+// and the final edit legitimately replaces them all.
+type heldAgent struct {
+	*agentfake.Client
+	release chan struct{}
+}
+
+func (a *heldAgent) RunTurn(ctx context.Context, id agent.SessionID, msg agent.UserMessage) (<-chan agent.Event, error) {
+	in, err := a.Client.RunTurn(ctx, id, msg)
+	if err != nil {
+		return nil, err
+	}
+	out := make(chan agent.Event)
+	go func() {
+		defer close(out)
+		for ev := range in {
+			if _, ok := ev.(agent.MessageDone); ok {
+				select {
+				case <-a.release:
+				case <-ctx.Done():
+					return
+				}
+			}
+			select {
+			case out <- ev:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return out, nil
+}
+
 func TestMentionStreamsReply(t *testing.T) {
-	h := newHarness(t)
+	held := &heldAgent{release: make(chan struct{})}
+	h := newHarness(t, func(c *Config) {
+		held.Client = c.Agent.(*agentfake.Client)
+		c.Agent = held
+	})
 	h.ag.Respond = script(
 		agent.TextDelta{MessageID: "m1", Text: "Hel"},
 		agent.TextDelta{MessageID: "m1", Text: "lo"},
@@ -247,6 +286,11 @@ func TestMentionStreamsReply(t *testing.T) {
 	)
 	h.start()
 	h.mention("hi")
+	eventually(t, "in-progress edit with the streamed text", func() bool {
+		ups := h.chat.Updates()
+		return len(ups) > 0 && ups[len(ups)-1].Markdown == "Hello"
+	})
+	close(held.release)
 	h.idle()
 
 	ms := h.messages()
@@ -261,8 +305,8 @@ func TestMentionStreamsReply(t *testing.T) {
 		t.Errorf("final content = %+v, want %+v", ms[0].Content, want)
 	}
 	ups := h.chat.Updates()
-	if len(ups) < 2 {
-		t.Fatalf("%d edits, want in-progress edits before the final one", len(ups))
+	if last := ups[len(ups)-1]; last != want {
+		t.Errorf("last edit = %+v, want %+v", last, want)
 	}
 	for _, u := range ups[:len(ups)-1] {
 		if !strings.Contains(u.Footer, "Thinking") {

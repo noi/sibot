@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,7 +43,6 @@ func TestRunRefuses(t *testing.T) {
 	}{
 		"public address": {[]string{"-admin-addr", "0.0.0.0:8484"}, map[string]string{"ANTHROPIC_API_KEY": "k", secret.EnvKey: key}, "isn't loopback"},
 		"no master key":  {nil, map[string]string{"ANTHROPIC_API_KEY": "k"}, "sibot keygen"},
-		"no API key":     {nil, map[string]string{secret.EnvKey: key}, "ANTHROPIC_API_KEY"},
 	} {
 		tt.env["SIBOT_DB"] = db
 		err := run(ctx, append([]string{"run"}, tt.args...), io.Discard, env(tt.env))
@@ -389,6 +389,46 @@ func TestSlackListenerServesOnlyEvents(t *testing.T) {
 		if res.StatusCode != http.StatusNotFound {
 			t.Errorf("GET %s: %d, want 404", path, res.StatusCode)
 		}
+	}
+}
+
+func TestClaudeConfig(t *testing.T) {
+	wif := map[string]string{"K_SERVICE": "sibot-bot", "ANTHROPIC_FEDERATION_RULE_ID": "fdrl_x", "ANTHROPIC_ORGANIZATION_ID": "org", "ANTHROPIC_WORKSPACE_ID": "wrkspc_x"}
+	c, err := claudeConfig(env(wif))
+	if err != nil || c.Federation == nil || c.Federation.RuleID != "fdrl_x" || c.Federation.WorkspaceID != "wrkspc_x" || c.APIKey != "" {
+		t.Errorf("Cloud Run with a rule: %+v, %v", c, err)
+	}
+	if _, err := claudeConfig(env(map[string]string{"K_SERVICE": "sibot-bot", "ANTHROPIC_FEDERATION_RULE_ID": "fdrl_x"})); err == nil || !strings.Contains(err.Error(), "ANTHROPIC_ORGANIZATION_ID") {
+		t.Errorf("a rule without an organization: err = %v", err)
+	}
+	// Anything else is the SDK's to find, the API key first.
+	for name, extra := range map[string]map[string]string{
+		"an API key":       {"ANTHROPIC_API_KEY": "sk-ant-x"},
+		"a token file":     {"ANTHROPIC_IDENTITY_TOKEN_FILE": "/var/run/token"},
+		"not on Cloud Run": {"K_SERVICE": ""},
+	} {
+		e := map[string]string{}
+		for k, v := range wif {
+			e[k] = v
+		}
+		for k, v := range extra {
+			e[k] = v
+		}
+		if c, err := claudeConfig(env(e)); err != nil || c.Federation != nil || c.APIKey != "" {
+			t.Errorf("%s: %+v, %v", name, c, err)
+		}
+	}
+	// The identity token is asked for with Anthropic's audience.
+	var asked string
+	md := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = r.URL.Query().Get("audience") + " " + r.URL.Query().Get("format")
+		_, _ = io.WriteString(w, "id.token")
+	}))
+	defer md.Close()
+	wif["GCE_METADATA_HOST"] = strings.TrimPrefix(md.URL, "http://")
+	c, _ = claudeConfig(env(wif))
+	if tok, err := c.Federation.IdentityToken(context.Background()); err != nil || tok != "id.token" || asked != "https://api.anthropic.com full" {
+		t.Errorf("identity token = %q, %v; asked for %q", tok, err, asked)
 	}
 }
 

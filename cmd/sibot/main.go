@@ -24,6 +24,7 @@ import (
 	"github.com/noi/sibot/internal/client/agent/claude"
 	"github.com/noi/sibot/internal/client/chat"
 	"github.com/noi/sibot/internal/client/chat/slack"
+	"github.com/noi/sibot/internal/client/gcp"
 	"github.com/noi/sibot/internal/client/repo"
 	"github.com/noi/sibot/internal/client/repo/github"
 	"github.com/noi/sibot/internal/fleet"
@@ -56,7 +57,15 @@ flags (each also read from the environment variable shown):
                     (SIBOT_SLACK_ADDR, default 127.0.0.1:8485)
 
 environment:
-  ANTHROPIC_API_KEY      required by run, bot and admin
+  ANTHROPIC_API_KEY      the Claude API key. Without it the SDK looks for a
+                         profile, or workload identity federation:
+                         ANTHROPIC_FEDERATION_RULE_ID, ANTHROPIC_ORGANIZATION_ID,
+                         ANTHROPIC_IDENTITY_TOKEN_FILE (or _TOKEN), and
+                         optionally ANTHROPIC_SERVICE_ACCOUNT_ID and
+                         ANTHROPIC_WORKSPACE_ID. On Cloud Run the identity token
+                         comes from the metadata server when no token is given
+                         (audience https://api.anthropic.com, or
+                         SIBOT_ANTHROPIC_AUDIENCE)
   K_SERVICE, PORT        set by Cloud Run: a service then listens on $PORT on
                          every interface; -admin-addr and -slack-addr don't
                          apply
@@ -211,10 +220,11 @@ func serveCmd(ctx context.Context, cmd string, args []string, getenv func(string
 	if err != nil {
 		return err
 	}
-	if getenv("ANTHROPIC_API_KEY") == "" {
-		return errors.New("ANTHROPIC_API_KEY is not set")
-	}
 	log := slog.Default()
+	ccfg, err := claudeConfig(getenv)
+	if err != nil {
+		return err
+	}
 	// run refuses a database another sibot runs the bots on, as it always
 	// has; bot waits for its turn.
 	st, err := backend.Open(ctx, f.db, backend.Options{Key: key, Exclusive: cmd == "run", Logger: log})
@@ -222,7 +232,7 @@ func serveCmd(ctx context.Context, cmd string, args []string, getenv func(string
 		return err
 	}
 	defer func() { _ = st.Close() }()
-	cl := claude.New(claude.Config{APIKey: getenv("ANTHROPIC_API_KEY")})
+	cl := claude.New(ccfg)
 	gh := github.New(github.Config{BaseURL: getenv("SIBOT_GITHUB_API_URL")})
 	d := deps{store: st, api: cl, agent: cl, github: gh, log: log}
 	d.slackSetup = admin.SlackSetup{Transport: f.transport}
@@ -281,6 +291,35 @@ func serveCmd(ctx context.Context, cmd string, args []string, getenv func(string
 	return serve(ctx, d, lease)
 }
 
+// anthropicAudience is what Anthropic's workload identity federation expects
+// a Google identity token to be issued for.
+const anthropicAudience = "https://api.anthropic.com"
+
+// claudeConfig leaves the Claude API's credentials to the SDK (an API key,
+// a profile, or federation with an identity token file), except on Cloud
+// Run with a federation rule and no other credential: there the identity
+// token comes from the metadata server, fresh for each exchange.
+func claudeConfig(getenv func(string) string) (claude.Config, error) {
+	if getenv("K_SERVICE") == "" || getenv("ANTHROPIC_FEDERATION_RULE_ID") == "" ||
+		getenv("ANTHROPIC_API_KEY") != "" || getenv("ANTHROPIC_AUTH_TOKEN") != "" || getenv("ANTHROPIC_PROFILE") != "" ||
+		getenv("ANTHROPIC_IDENTITY_TOKEN_FILE") != "" || getenv("ANTHROPIC_IDENTITY_TOKEN") != "" {
+		return claude.Config{}, nil
+	}
+	if getenv("ANTHROPIC_ORGANIZATION_ID") == "" {
+		return claude.Config{}, errors.New("ANTHROPIC_FEDERATION_RULE_ID is set but ANTHROPIC_ORGANIZATION_ID isn't")
+	}
+	md := gcp.Metadata{Host: getenv("GCE_METADATA_HOST")}
+	return claude.Config{Federation: &claude.Federation{
+		IdentityToken: func(ctx context.Context) (string, error) {
+			return md.IdentityToken(ctx, or(getenv("SIBOT_ANTHROPIC_AUDIENCE"), anthropicAudience))
+		},
+		RuleID:           getenv("ANTHROPIC_FEDERATION_RULE_ID"),
+		OrganizationID:   getenv("ANTHROPIC_ORGANIZATION_ID"),
+		ServiceAccountID: getenv("ANTHROPIC_SERVICE_ACCOUNT_ID"),
+		WorkspaceID:      getenv("ANTHROPIC_WORKSPACE_ID"),
+	}}, nil
+}
+
 // slackClient makes a Slack client for a bot's tokens: over Socket Mode, or
 // over HTTP through events when it is set.
 func slackClient(log *slog.Logger, events *slack.Events) func(store.SlackTokens) (chat.Client, error) {
@@ -303,7 +342,7 @@ type deps struct {
 	slackSetup    admin.SlackSetup
 	// iap is set on Cloud Run: the admin service is reached through it.
 	iap *iap.Verifier
-	log           *slog.Logger
+	log *slog.Logger
 	// fleet adjusts the fleet's config (tests shorten its intervals).
 	fleet func(*fleet.Config)
 	// leaseRetry is how often runBots tries for the lease while another

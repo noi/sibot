@@ -24,6 +24,8 @@ resource "google_storage_bucket" "build_source" {
 resource "google_service_account" "build" {
   account_id   = "sibot-build"
   display_name = "sibot image builds (Cloud Build)"
+
+  depends_on = [google_project_service.apis]
 }
 
 resource "google_artifact_registry_repository_iam_member" "build_push" {

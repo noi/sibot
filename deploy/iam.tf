@@ -16,11 +16,15 @@ resource "google_secret_manager_secret" "master_key" {
 resource "google_service_account" "bot" {
   account_id   = "sibot-bot"
   display_name = "sibot bot service"
+
+  depends_on = [google_project_service.apis]
 }
 
 resource "google_service_account" "admin" {
   account_id   = "sibot-admin"
   display_name = "sibot admin service"
+
+  depends_on = [google_project_service.apis]
 }
 
 locals {

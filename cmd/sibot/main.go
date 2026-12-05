@@ -27,6 +27,7 @@ import (
 	"github.com/noi/sibot/internal/client/repo"
 	"github.com/noi/sibot/internal/client/repo/github"
 	"github.com/noi/sibot/internal/fleet"
+	"github.com/noi/sibot/internal/iap"
 	"github.com/noi/sibot/internal/manage"
 	"github.com/noi/sibot/internal/repos"
 	"github.com/noi/sibot/internal/secret"
@@ -56,6 +57,12 @@ flags (each also read from the environment variable shown):
 
 environment:
   ANTHROPIC_API_KEY      required by run, bot and admin
+  K_SERVICE, PORT        set by Cloud Run: a service then listens on $PORT on
+                         every interface; -admin-addr and -slack-addr don't
+                         apply
+  SIBOT_IAP_AUDIENCE     required by admin on Cloud Run: the audience of IAP's
+                         assertion, /projects/<number>/locations/<region>/
+                         services/<service>
   SIBOT_GITHUB_API_URL   GitHub's API (default https://api.github.com; for
                          GitHub Enterprise Server, https://host/api/v3)
   SIBOT_MASTER_KEY_FILE  required (or SIBOT_MASTER_KEY): the key that seals
@@ -112,14 +119,38 @@ type runFlags struct {
 	transport admin.SlackTransport
 	// publicURL is the bot service's, for the manifest (http only).
 	publicURL string
+	// iapAudience is set on Cloud Run, for the admin service: requests must
+	// carry IAP's assertion for it.
+	iapAudience string
 }
 
 // parseFlags reads the flags of cmd (run, bot or admin).
+//
+// On Cloud Run (K_SERVICE is set) a service listens on $PORT on every
+// interface instead: the admin service behind IAP, the bot service with
+// Slack's endpoint and a health check only. run isn't for Cloud Run.
 func parseFlags(cmd string, args []string, getenv func(string) string) (runFlags, error) {
+	cloudRun := getenv("K_SERVICE") != ""
 	f := runFlags{db: or(getenv("SIBOT_DB"), defaultDB)}
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	fs.StringVar(&f.db, "db", f.db, "database: a SQLite path, sqlite:///path or firestore://<project>[/<database>]")
-	if cmd != "bot" {
+	if cloudRun {
+		if cmd == "run" {
+			return runFlags{}, errors.New(`on Cloud Run, run "sibot bot" and "sibot admin" as two services, not "sibot run"`)
+		}
+		port := getenv("PORT")
+		if port == "" {
+			return runFlags{}, errors.New("on Cloud Run (K_SERVICE is set) but PORT isn't")
+		}
+		if cmd == "admin" {
+			f.adminAddr = ":" + port
+			if f.iapAudience = getenv("SIBOT_IAP_AUDIENCE"); f.iapAudience == "" {
+				return runFlags{}, errors.New("SIBOT_IAP_AUDIENCE is required on Cloud Run: /projects/<number>/locations/<region>/services/<service>, the admin service behind IAP")
+			}
+		} else {
+			f.slackAddr = ":" + port
+		}
+	} else if cmd != "bot" {
 		f.adminAddr = or(getenv("SIBOT_ADMIN_ADDR"), defaultAdminAddr)
 		fs.StringVar(&f.adminAddr, "admin-addr", f.adminAddr, "admin UI address (loopback only)")
 	}
@@ -127,7 +158,7 @@ func parseFlags(cmd string, args []string, getenv func(string) string) (runFlags
 	if f.transport != admin.SocketMode && f.transport != admin.HTTPEvents {
 		return runFlags{}, fmt.Errorf("SIBOT_SLACK_TRANSPORT %q: want socket or http", f.transport)
 	}
-	if f.transport == admin.HTTPEvents && cmd != "admin" {
+	if f.transport == admin.HTTPEvents && cmd != "admin" && !cloudRun {
 		f.slackAddr = or(getenv("SIBOT_SLACK_ADDR"), defaultSlackAddr)
 		fs.StringVar(&f.slackAddr, "slack-addr", f.slackAddr, "where Slack's Events API requests are taken")
 	}
@@ -144,7 +175,7 @@ func parseFlags(cmd string, args []string, getenv func(string) string) (runFlags
 		}
 		f.publicURL = u
 	}
-	if f.adminAddr != "" {
+	if f.adminAddr != "" && !cloudRun {
 		return f, admin.CheckAddr(f.adminAddr)
 	}
 	return f, nil
@@ -204,6 +235,11 @@ func serveCmd(ctx context.Context, cmd string, args []string, getenv func(string
 		d.slackEvents = events
 	}
 	d.newChat = slackClient(log, events)
+	if f.iapAudience != "" {
+		if d.iap, err = iap.New(iap.Config{Audience: f.iapAudience}); err != nil {
+			return err
+		}
+	}
 
 	var lease store.Lease
 	if cmd == "run" {
@@ -265,6 +301,8 @@ type deps struct {
 	slackEvents   *slack.Events
 	slackListener net.Listener
 	slackSetup    admin.SlackSetup
+	// iap is set on Cloud Run: the admin service is reached through it.
+	iap *iap.Verifier
 	log           *slog.Logger
 	// fleet adjusts the fleet's config (tests shorten its intervals).
 	fleet func(*fleet.Config)
@@ -395,7 +433,7 @@ func serveAdmin(ctx context.Context, d deps) error {
 	srv := &http.Server{
 		Handler: admin.New(admin.Config{
 			Store: d.store, Manage: mg, Repos: rp, Agent: d.agent, NewChat: d.newChat, UI: ui, Logger: d.log,
-			Slack: d.slackSetup,
+			Slack: d.slackSetup, IAP: d.iap,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       time.Minute,
@@ -408,15 +446,23 @@ func serveAdmin(ctx context.Context, d deps) error {
 	return serveHTTP(ctx, "admin server", srv, d.listener)
 }
 
-// serveSlack takes Slack's Events API requests on d.slackListener until ctx
-// is done; it returns at once without one (Socket Mode). The listener is
-// its own, apart from the admin's, and serves nothing else.
+// serveSlack serves the bot service's HTTP side on d.slackListener until ctx
+// is done: Slack's Events API requests (http transport) and a health check,
+// nothing else. It returns at once without a listener (Socket Mode, not on
+// Cloud Run). The listener is its own, apart from the admin's.
 func serveSlack(ctx context.Context, d deps) error {
 	if d.slackListener == nil {
 		return nil
 	}
 	mux := http.NewServeMux()
-	mux.Handle("POST "+slack.EventsPath, d.slackEvents)
+	if d.slackEvents != nil {
+		mux.Handle("POST "+slack.EventsPath, d.slackEvents)
+	}
+	// Cloud Run reserves some paths ending in z, such as /healthz.
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = io.WriteString(w, "ok\n")
+	})
 	srv := &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
@@ -424,8 +470,8 @@ func serveSlack(ctx context.Context, d deps) error {
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 	}
-	d.log.InfoContext(ctx, "sibot: Slack events", "url", "http://"+d.slackListener.Addr().String()+slack.EventsPath)
-	return serveHTTP(ctx, "Slack events server", srv, d.slackListener)
+	d.log.InfoContext(ctx, "sibot: bot service HTTP", "addr", d.slackListener.Addr().String(), "slack_events", d.slackEvents != nil)
+	return serveHTTP(ctx, "bot service HTTP server", srv, d.slackListener)
 }
 
 // serveHTTP serves on ln until ctx is done, then shuts srv down.

@@ -41,3 +41,4 @@ deploy/.terraform/
 *.tfvars
 !*.tfvars.example
 deploy/deploy.env
+deploy/backend.hcl

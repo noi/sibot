@@ -264,12 +264,20 @@ anthropic_console() {
 	say "  - One Anthropic service account for both rules (sibot-$PROJECT, say), in the bots' workspace."
 	say "  - Two federation rules, both: audience https://api.anthropic.com; target that service account;"
 	say "    the bots' workspace; scope workspace:developer. Match the claims sub and email, both, exactly"
-	say "    (never a subject prefix):"
+	say "    (never a subject prefix). Copy the values below rather than typing them: a rule that is one"
+	say "    character off fails only when the service first calls Claude."
 	while read -r svc sub email; do
-		say "      sibot-$PROJECT-$svc: sub = $sub, email = $email"
+		say ""
+		say "      Rule sibot-$PROJECT-$svc"
+		say "        sub:   $sub"
+		say "        email: $email"
 	done << EOF
 $subjects
 EOF
+	say ""
+	say "  If a service later fails with \"oauth token request failed (status 401)\", the Console's"
+	say "  authentication history says which rule check failed:"
+	say "    https://platform.claude.com/keys/workload-identity?tab=history"
 	open_url "https://platform.claude.com/keys/workload-identity"
 	pause "Press Enter once both rules exist."
 	for svc in bot admin; do

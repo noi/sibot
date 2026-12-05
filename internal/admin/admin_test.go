@@ -33,47 +33,12 @@ import (
 	"github.com/noi/sibot/internal/store/sqlite"
 )
 
-type fakeFleet struct {
-	mu      sync.Mutex
-	running map[string]bool
-	reloads []string
-}
-
-func (f *fakeFleet) Start(id string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.running[id] = true
-	return nil
-}
-
-func (f *fakeFleet) Stop(id string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	delete(f.running, id)
-}
-
-func (f *fakeFleet) Reload(_ context.Context, id string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.reloads = append(f.reloads, id)
-	return nil
-}
-
-func (f *fakeFleet) Status(id string) fleet.Status {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.running[id] {
-		return fleet.Status{State: fleet.Running}
-	}
-	return fleet.Status{State: fleet.Stopped}
-}
-
 type harness struct {
 	t     *testing.T
 	srv   *httptest.Server
 	st    store.Store
 	ag    *agentfake.Client
-	fleet *fakeFleet
+	now   time.Time
 	gh    *repofake.Client
 	// verifyErr makes every token check fail.
 	verifyErr error
@@ -102,10 +67,10 @@ func newHarness(t *testing.T) *harness {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	h := &harness{t: t, st: st, ag: agentfake.New(), fleet: &fakeFleet{running: map[string]bool{}}, gh: repofake.New(), chats: map[string]*chatfake.Client{}}
+	h := &harness{t: t, st: st, ag: agentfake.New(), now: time.Now(), gh: repofake.New(), chats: map[string]*chatfake.Client{}}
 	s := New(Config{
 		Store: st, Manage: manage.New(st, h.ag, h.ag, nil), Repos: repos.New(st, h.gh, h.ag, slog.New(slog.DiscardHandler)),
-		Fleet: h.fleet, Agent: h.ag,
+		Agent: h.ag, StopWait: 2 * time.Second, Now: func() time.Time { return h.clock() },
 		NewChat: func(tok store.SlackTokens) (chat.Client, error) {
 			c := h.chat(tok.BotToken)
 			c.SetIdentity(chat.Identity{TeamID: "T1", TeamName: "Sandbox", TeamDomain: "sandbox", BotUserID: "U0BOT", BotUserName: "bot", AppID: "A-" + strings.TrimPrefix(tok.BotToken, "xoxb-")}, h.verifyErr)
@@ -116,6 +81,27 @@ func newHarness(t *testing.T) *harness {
 	h.srv = httptest.NewServer(s)
 	t.Cleanup(h.srv.Close)
 	return h
+}
+
+func (h *harness) clock() time.Time {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.now
+}
+
+func (h *harness) advance(d time.Duration) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.now = h.now.Add(d)
+}
+
+// report saves a status as the fleet would. The store stamps it with the
+// real time, which the harness's clock starts at.
+func (h *harness) report(id string, s store.RunState, msg string) {
+	h.t.Helper()
+	if err := h.st.SaveBotStatus(context.Background(), id, store.BotStatus{State: s, Message: msg, Since: time.Now()}); err != nil {
+		h.t.Fatal(err)
+	}
 }
 
 func (h *harness) req(method, path string, body any, hdr map[string]string) (int, string) {
@@ -399,28 +385,39 @@ func TestEditBot(t *testing.T) {
 	if code, _ := h.do("PUT", "/api/bots/"+id+"/users", map[string]any{"scope": "some", "users": []map[string]string{}}); code != http.StatusBadRequest {
 		t.Errorf("unknown scope: %d", code)
 	}
-	h.fleet.mu.Lock()
-	reloads := len(h.fleet.reloads)
-	h.fleet.mu.Unlock()
-	if reloads < 5 {
-		t.Errorf("reloads = %d, want one per change that affects a running bot", reloads)
-	}
 }
 
+// Starting and stopping only save Enabled; the status shown is what the
+// fleet, in this process or another, reports back through the store.
 func TestStartStopDelete(t *testing.T) {
 	h := newHarness(t)
+	ctx := context.Background()
 	id := h.create("alpha")
-	if code, body := h.do("POST", "/api/bots/"+id+"/start", map[string]any{}); code != http.StatusOK || !strings.Contains(body, `"status":"running"`) {
+	if code, body := h.do("POST", "/api/bots/"+id+"/start", map[string]any{}); code != http.StatusOK || !strings.Contains(body, `"status":"starting"`) {
 		t.Errorf("start: %d %s", code, body)
 	}
-	if b, _ := h.st.GetBot(context.Background(), id); !b.Enabled {
+	if b, _ := h.st.GetBot(ctx, id); !b.Enabled {
 		t.Error("not enabled after start")
 	}
+	h.report(id, store.Running, "")
 	if _, body := h.do("GET", "/api/status", nil); !strings.Contains(body, `"id":"`+id+`","enabled":true,"status":"running"`) {
 		t.Errorf("status: %s", body)
 	}
+	h.report(id, store.Failed, "invalid_auth")
+	if _, body := h.do("GET", "/api/bots/"+id, nil); !strings.Contains(body, `"status":"error","statusMessage":"invalid_auth"`) {
+		t.Errorf("failed bot: %s", body)
+	}
+	// A fleet that stopped reporting doesn't leave the bot shown running.
+	h.report(id, store.Running, "")
+	h.advance(fleet.StatusStale + time.Second)
+	if _, body := h.do("GET", "/api/status", nil); !strings.Contains(body, `"status":"starting","statusMessage":"no report from the bot service`) {
+		t.Errorf("stale status: %s", body)
+	}
 	if code, body := h.do("POST", "/api/bots/"+id+"/stop", map[string]any{}); code != http.StatusOK || !strings.Contains(body, `"status":"stopped"`) {
 		t.Errorf("stop: %d %s", code, body)
+	}
+	if b, _ := h.st.GetBot(ctx, id); b.Enabled {
+		t.Error("enabled after stop")
 	}
 
 	b, _ := h.st.GetBot(context.Background(), id)

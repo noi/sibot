@@ -147,6 +147,22 @@ type Store interface {
 	// ListRepositories returns the bot's repositories by full name.
 	ListRepositories(ctx context.Context, botID string) ([]Repository, error)
 
+	// SaveBotStatus records what the process running the bots says about
+	// one, replacing what it said before. The store sets ReportedAt, so a
+	// reader can tell a report that is no longer refreshed.
+	SaveBotStatus(ctx context.Context, botID string, st BotStatus) error
+	// ListBotStatus returns every saved status by bot ID, deleted bots'
+	// too.
+	ListBotStatus(ctx context.Context) (map[string]BotStatus, error)
+	// WatchChanges returns a channel that receives after the bots, their
+	// Slack apps and tokens, channels, users or repositories, the settings
+	// or the GitHub App may have changed, whether this process or another
+	// changed them. Threads, events and statuses don't count. Notifications
+	// are coalesced, may come late (by a second or so) and may be spurious;
+	// a reader re-reads what it needs. The channel is closed when ctx is
+	// done.
+	WatchChanges(ctx context.Context) <-chan struct{}
+
 	// AcquireLease takes the right to run the bots on this store, or fails
 	// with ErrLocked while another process holds it. Only one process may
 	// run them: Slack spreads an app's events over its connections, so two
@@ -206,6 +222,28 @@ type BotStore interface {
 	// ListActiveThreads returns the threads whose session isn't archived,
 	// least recently active first.
 	ListActiveThreads(ctx context.Context) ([]Thread, error)
+}
+
+// RunState is where a bot's runner is.
+type RunState string
+
+const (
+	Stopped  RunState = "stopped"
+	Starting RunState = "starting"
+	Running  RunState = "running"
+	// Failed bots are retried while they stay enabled.
+	Failed RunState = "error"
+)
+
+// BotStatus is what the process running the bots reports about one.
+type BotStatus struct {
+	State RunState
+	// Message says why a bot Failed.
+	Message string
+	// Since is when it entered State.
+	Since time.Time
+	// ReportedAt is set by the store when the status is saved.
+	ReportedAt time.Time
 }
 
 // EventRetention is how long MarkEventSeen remembers an event_id; PruneEvents

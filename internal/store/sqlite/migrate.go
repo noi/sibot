@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 )
 
 // migrations[i] takes the schema from version i to i+1; PRAGMA user_version
@@ -170,6 +171,37 @@ ALTER TABLE bots ADD COLUMN prompt_language TEXT NOT NULL DEFAULT 'en';
 -- version.
 ALTER TABLE agent_versions ADD COLUMN fixed_language TEXT NOT NULL DEFAULT 'en';
 `,
+	// 5: what the process running the bots reports about each, for the
+	// admin UI when it runs in another process; and a counter of the writes
+	// running bots depend on, which WatchChanges polls.
+	`
+CREATE TABLE bot_status (
+	bot_id      TEXT    PRIMARY KEY,
+	state       TEXT    NOT NULL,
+	message     TEXT    NOT NULL DEFAULT '',
+	since       INTEGER NOT NULL,
+	reported_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE changes (
+	id      INTEGER PRIMARY KEY CHECK (id = 1),
+	version INTEGER NOT NULL
+) STRICT;
+INSERT INTO changes (id, version) VALUES (1, 0);
+` + changeTriggers("bots", "bot_slack", "bot_channels", "bot_users", "bot_repositories", "settings", "github_app"),
+}
+
+// changeTriggers counts every insert, update and delete on the tables in
+// changes.version. Its output is part of migration 5, so it must not change.
+func changeTriggers(tables ...string) string {
+	var b strings.Builder
+	for _, t := range tables {
+		for _, op := range []string{"INSERT", "UPDATE", "DELETE"} {
+			fmt.Fprintf(&b, "CREATE TRIGGER %s_%s_changes AFTER %s ON %s BEGIN UPDATE changes SET version = version + 1; END;\n",
+				t, strings.ToLower(op), op, t)
+		}
+	}
+	return b.String()
 }
 
 func migrate(ctx context.Context, db *sql.DB, migrations []string) error {

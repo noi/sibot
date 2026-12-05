@@ -1,0 +1,9 @@
+# What gcloud builds submit leaves out of the uploaded source. The Dockerfile
+# needs only go.mod, go.sum, cmd/, internal/ and web/ (without its build).
+#!include:.gitignore
+.git
+.github
+.claude
+deploy/
+web/node_modules/
+web/dist/

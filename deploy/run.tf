@@ -89,7 +89,7 @@ resource "google_cloud_run_v2_service" "bot" {
     }
   }
 
-  # GitHub Actions deploys new images.
+  # make deploy deploys new images.
   lifecycle {
     ignore_changes = [template[0].containers[0].image, client, client_version]
   }

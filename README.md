@@ -246,28 +246,69 @@ sibot runs on Cloud Run as two services from one image (`Dockerfile`: a static b
 - **sibot-bot** (`sibot bot`): public, since Slack posts events to it; one instance with CPU always allocated; reads the master key from Secret Manager as a file.
 - **sibot-admin** (`sibot admin`): behind IAP on the service itself, billed per request and scaled to zero.
 
-State is in Firestore. `deploy/` describes the infrastructure in OpenTofu: the APIs, the image repository, the Firestore database with its TTL policy and indexes, the master key's secret (not its value), a service account per service with only Firestore and the master key, both services, IAP access, and the workload identity pool that lets GitHub Actions deploy without keys. `.github/workflows/ci.yml` tests every pull request and push (the Firestore tests against the emulator), and on `main` builds the image, pushes it to Artifact Registry and deploys both services. OpenTofu leaves the services' image to the workflow.
+State is in Firestore. `deploy/` describes the infrastructure in OpenTofu: the APIs, the image repository, the Firestore database with its TTL policy and indexes, the master key's secret (not its value), a service account per service with only Firestore and the master key, both services, IAP access, and what `make deploy` needs (a build service account, a bucket for the uploaded source, and the deployers' rights). `.github/workflows/ci.yml` only tests: every pull request and push to `main` (the Firestore tests against the emulator). GitHub has no access to the project; deploys are run by hand with `make deploy`. OpenTofu leaves the services' image to it.
 
 What has to be done by hand, once:
 
-1. **The project.** Create a GCP project with billing, and sign in for OpenTofu: `gcloud auth application-default login`. The state is local unless you add a backend; a GCS bucket (`backend "gcs"`) is the usual choice.
-2. **The secret, then the rest.** The services mount the master key, so it must have a value before they are made:
+1. **The project.** Create a GCP project with billing, and sign in for OpenTofu: `gcloud auth application-default login`.
+2. **The state bucket.** OpenTofu keeps its state in GCS (`backend "gcs"` in `deploy/versions.tf`, prefix `sibot`). The bucket isn't managed by the module, since it must exist before the first `tofu init`. Make it once, in the project's region, with versioning so a bad state write can be undone:
+
+   ```sh
+   gcloud storage buckets create gs://<project>-tofu-state --project <project> --location <region> \
+     --uniform-bucket-level-access --public-access-prevention
+   gcloud storage buckets update gs://<project>-tofu-state --versioning
+   ```
+
+   `tofu init` takes the bucket's name with `-backend-config=bucket=<name>`, or from a git-ignored `deploy/backend.hcl` (`bucket = "<name>"`) with `-backend-config=backend.hcl`; no project's name is committed. The state can hold sensitive values, so give access to the bucket only to the people who run `tofu`; not to the services' or the build's service accounts.
+3. **The secret, then the rest.** The services mount the master key, so it must have a value before they are made:
 
    ```sh
    cd deploy
-   cp terraform.tfvars.example terraform.tfvars   # project_id, region, admin_members
-   tofu init
+   cp terraform.tfvars.example terraform.tfvars   # project_id, region, admin_members, deployers
+   tofu init -backend-config=bucket=<project>-tofu-state
    tofu apply -target=google_secret_manager_secret.master_key
    go run ../cmd/sibot keygen | gcloud secrets versions add sibot-master-key --data-file=- --project <project>
    tofu apply
    ```
 
-   The key goes from `keygen` straight into Secret Manager; keep no other copy you don't need. The services start with a placeholder image until the workflow deploys sibot. In a project without an organization, the first IAP setup may need the console (Security → Identity-Aware Proxy), since its OAuth client can't be made programmatically.
-3. **Anthropic workload identity federation.** In the Claude Console, Workload identity → Connect workload → Google Cloud, make a federation rule for the issuer `https://accounts.google.com`, the audience `https://api.anthropic.com`, and the two service accounts in `tofu output anthropic_federation_subjects` (match `sub` and `email`), targeting a service account in the bots' workspace with the scope `workspace:developer`. Put the rule's ID, the organization ID and the workspace ID in `anthropic` in `terraform.tfvars` and `tofu apply` again. See [Claude API credentials](#claude-api-credentials).
-4. **GitHub.** In the repository's Actions variables, set `GCP_PROJECT_ID`, `GCP_REGION`, `GCP_WIF_PROVIDER` (`tofu output github_wif_provider`), `GCP_DEPLOYER` (`tofu output github_deployer`) and `AR_REPOSITORY` (`tofu output image_repository`). Only `main` of the repository named in `github_repository` can deploy. Then push to `main`, or re-run the workflow.
-5. **Slack.** Open the admin UI (`tofu output admin_url`) as one of `admin_members`. New bots' manifests point Slack at `<bot_url>/slack/events` already. An app made for Socket Mode needs moving by hand: under Socket Mode, turn it off; under Event Subscriptions, set the Request URL to `<bot_url>/slack/events` (Slack checks it at once); then paste the app's Signing Secret (Basic Information → App Credentials) with its bot token on the bot's Slack app tab.
+   The key goes from `keygen` straight into Secret Manager; keep no other copy you don't need. The services start with a placeholder image until the first `make deploy`. In a project without an organization, the first IAP setup may need the console (Security → Identity-Aware Proxy), since its OAuth client can't be made programmatically.
+4. **Anthropic workload identity federation.** In the Claude Console, Workload identity → Connect workload → Google Cloud, make a federation rule for the issuer `https://accounts.google.com`, the audience `https://api.anthropic.com`, and the two service accounts in `tofu output anthropic_federation_subjects` (match `sub` and `email`), targeting a service account in the bots' workspace with the scope `workspace:developer`. Put the rule's ID, the organization ID and the workspace ID in `anthropic` in `terraform.tfvars` and `tofu apply` again. See [Claude API credentials](#claude-api-credentials).
+5. **Deploy**, as below.
+6. **Slack.** Open the admin UI (`tofu output admin_url`) as one of `admin_members`. New bots' manifests point Slack at `<bot_url>/slack/events` already. An app made for Socket Mode needs moving by hand: under Socket Mode, turn it off; under Event Subscriptions, set the Request URL to `<bot_url>/slack/events` (Slack checks it at once); then paste the app's Signing Secret (Basic Information → App Credentials) with its bot token on the bot's Slack app tab.
 
-Bots made with a local `sibot run` stay in its SQLite file: there is no copy to Firestore, so make them again in the deployed admin UI (each with its own Slack app, or move the app as in step 5).
+Bots made with a local `sibot run` stay in its SQLite file: there is no copy to Firestore, so make them again in the deployed admin UI (each with its own Slack app, or move the app as in step 6).
+
+### `make deploy`
+
+You need `gcloud`, signed in (`gcloud auth login`) as one of `deployers` in `terraform.tfvars`, and `deploy/deploy.env` (git-ignored), with the project, region, image repository, build service account and source bucket. Make it from the OpenTofu state, or by hand from `deploy/deploy.env.example`:
+
+```sh
+(cd deploy && tofu output -raw deploy_env > deploy.env)
+```
+
+Then, on an up-to-date `main`:
+
+```sh
+make deploy
+```
+
+It stops with a message unless gcloud has an active account, `deploy.env` sets everything, the working tree is clean (untracked files count), and HEAD is `origin/main` after a fetch, so what ships is what CI tested. `ALLOW_UNPUSHED=1 make deploy` deploys another commit anyway, with a warning.
+
+It then uploads the source (without what `.gcloudignore` leaves out) and has Cloud Build build the `Dockerfile` as the build service account (`deploy/cloudbuild.yaml`), so the image is x86_64 whatever machine you run it on. The image is `<image repository>/sibot:<commit SHA>`, labelled with it (`org.opencontainers.image.revision`). It deploys `sibot-bot`, then `sibot-admin`, sends each one's traffic to the new revision, and prints both URLs.
+
+Deployers can submit builds as the build service account and read logs in the project, upload to the source bucket, and deploy the two services as their own service accounts; nothing else. The build service account can push to the image repository, write logs and read the source bucket.
+
+### Rolling back
+
+Send each service's traffic back to an earlier revision, the admin service first (the reverse of a deploy):
+
+```sh
+gcloud run revisions list --service sibot-admin --region <region> --project <project>
+gcloud run services update-traffic sibot-admin --to-revisions <revision>=100 --region <region> --project <project>
+# and the same for sibot-bot
+```
+
+Traffic then stays on that revision until the next `make deploy`, which sends it to the new one. To roll back by code instead, revert on `main` and deploy.
 
 ## Development
 

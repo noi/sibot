@@ -8,19 +8,15 @@ output "admin_url" {
   value       = google_cloud_run_v2_service.admin.uri
 }
 
-output "image_repository" {
-  description = "Where GitHub Actions pushes images (GitHub variable AR_REPOSITORY)."
-  value       = "${var.region}-docker.pkg.dev/${var.project_id}/${google_artifact_registry_repository.sibot.repository_id}"
-}
-
-output "github_wif_provider" {
-  description = "GitHub variable GCP_WIF_PROVIDER."
-  value       = google_iam_workload_identity_pool_provider.github.name
-}
-
-output "github_deployer" {
-  description = "GitHub variable GCP_DEPLOYER."
-  value       = google_service_account.deployer.email
+output "deploy_env" {
+  description = "The settings make deploy reads: tofu output -raw deploy_env > deploy.env"
+  value       = <<-EOT
+    PROJECT=${var.project_id}
+    REGION=${var.region}
+    IMAGE_REPOSITORY=${var.region}-docker.pkg.dev/${var.project_id}/${google_artifact_registry_repository.sibot.repository_id}
+    BUILD_SERVICE_ACCOUNT=${google_service_account.build.email}
+    SOURCE_BUCKET=${google_storage_bucket.build_source.name}
+  EOT
 }
 
 output "anthropic_federation_subjects" {

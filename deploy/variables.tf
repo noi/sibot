@@ -9,20 +9,20 @@ variable "region" {
   default     = "asia-northeast1"
 }
 
-variable "github_repository" {
-  description = "owner/name of the GitHub repository whose main branch may deploy."
-  type        = string
-  default     = "noi/sibot"
-}
-
 variable "admin_members" {
   description = "Who may open the admin UI through IAP, as IAM members (user:alice@example.com, group:sibot-admins@example.com)."
   type        = list(string)
   default     = []
 }
 
+variable "deployers" {
+  description = "Who may run make deploy, as IAM members: submit builds as the build service account and deploy the two services."
+  type        = list(string)
+  default     = []
+}
+
 variable "image" {
-  description = "The image the services start with. GitHub Actions deploys new ones; OpenTofu leaves them alone after the first apply."
+  description = "The image the services start with. make deploy deploys new ones; OpenTofu leaves them alone after the first apply."
   type        = string
   default     = "us-docker.pkg.dev/cloudrun/container/hello"
 }

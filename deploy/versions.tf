@@ -1,6 +1,11 @@
 terraform {
   required_version = ">= 1.10"
 
+  # The bucket is given at init: tofu init -backend-config=bucket=<name>
+  backend "gcs" {
+    prefix = "sibot"
+  }
+
   required_providers {
     google = {
       source  = "hashicorp/google"

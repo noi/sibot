@@ -1,0 +1,15 @@
+# The image build that make deploy submits (deploy/deploy.sh). Builds run as
+# a user-specified service account, which requires a logging option; logs go
+# to Cloud Logging only.
+steps:
+  - name: gcr.io/cloud-builders/docker
+    env: [DOCKER_BUILDKIT=1]
+    args:
+      - build
+      - --tag=$_IMAGE
+      - --label=org.opencontainers.image.revision=$_REVISION
+      - --label=org.opencontainers.image.source=https://github.com/noi/sibot
+      - .
+images: [$_IMAGE]
+options:
+  logging: CLOUD_LOGGING_ONLY

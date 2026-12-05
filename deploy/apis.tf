@@ -5,6 +5,7 @@ data "google_project" "this" {
 locals {
   apis = [
     "artifactregistry.googleapis.com",
+    "cloudbuild.googleapis.com",
     "cloudresourcemanager.googleapis.com",
     "firestore.googleapis.com",
     "iam.googleapis.com",
@@ -12,7 +13,7 @@ locals {
     "iap.googleapis.com",
     "run.googleapis.com",
     "secretmanager.googleapis.com",
-    "sts.googleapis.com",
+    "storage.googleapis.com",
   ]
 }
 
@@ -35,7 +36,7 @@ resource "google_artifact_registry_repository" "sibot" {
   repository_id = "sibot"
   location      = var.region
   format        = "DOCKER"
-  description   = "sibot images, pushed by GitHub Actions"
+  description   = "sibot images, built by Cloud Build (make deploy)"
 
   cleanup_policies {
     id     = "keep-recent"

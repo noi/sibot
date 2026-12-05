@@ -10,7 +10,7 @@ Mention a bot to start a session in a thread; later mentions in that thread cont
 
 ```
 cmd/sibot/              subcommands: run / bot / admin / keygen
-internal/admin/         the admin API (HTTP, loopback only)
+internal/admin/         the admin API and UI (HTTP: loopback only, or behind IAP on Cloud Run)
 internal/fleet/         runs every enabled bot in the database, each on its own Slack connection, following the store
 internal/manage/        creates, edits and deletes bots with their agent, environment and memory store
   prompts/              the default prompt and sibot's fixed part of every system prompt
@@ -25,11 +25,13 @@ internal/client/agent/  Managed Agents interface and types (no SDK import)
   claude/               implementation; the only place allowed to import anthropic-sdk-go
   fake/                 in-memory implementation for tests
 internal/client/chat/   chat interface and types
-  slack/                implementation; the only place allowed to import slack-go/slack
+  slack/                implementation (Socket Mode or the Events API); the only place allowed to import slack-go/slack
   fake/
 internal/client/repo/   code host interface (GitHub Apps, installation tokens)
   github/               implementation, net/http and a hand-signed JWT
   fake/
+internal/client/gcp/    Google Cloud's metadata server: the identity token for workload identity federation
+internal/iap/           verifies Identity-Aware Proxy's signed header, for the admin service on Cloud Run
 internal/repos/         the GitHub App and the repositories each bot mounts; mints and renews their tokens
 web/                    the admin UI (React)
 ```
@@ -155,6 +157,20 @@ The App needs no webhook or callback URL; it needs the repository permissions **
 ### Deleting a bot
 
 Deleting a bot stops it and archives its open sessions, its agent and its environment. Its memory store is archived and kept, unless deleting it is asked for. The bot's tokens are forgotten; its threads stay in the database.
+
+## Claude API credentials
+
+sibot leaves finding them to the Anthropic SDK, which takes the first of:
+
+1. `ANTHROPIC_API_KEY` (or `ANTHROPIC_AUTH_TOKEN`): an API key, as for running sibot locally.
+2. A profile named by `ANTHROPIC_PROFILE`.
+3. Workload identity federation (WIF): `ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID` and an identity token in `ANTHROPIC_IDENTITY_TOKEN_FILE` (or `ANTHROPIC_IDENTITY_TOKEN`), optionally `ANTHROPIC_SERVICE_ACCOUNT_ID` and `ANTHROPIC_WORKSPACE_ID` (needed when the rule covers more than one workspace).
+
+On Cloud Run, with a federation rule set and none of the others, sibot gets the identity token itself: it asks the metadata server for a Google-signed ID token of the service's service account, with the audience `https://api.anthropic.com` (`SIBOT_ANTHROPIC_AUDIENCE` overrides it) and `format=full`, so the token carries the `email` claim the rule matches. The SDK exchanges it at `POST /v1/oauth/token` for a short-lived Claude API token and renews it before it expires, asking for a fresh identity token each time. No key is stored anywhere.
+
+An API key takes precedence over federation, so leave `ANTHROPIC_API_KEY` unset where federation should be used. (The SDK version sibot uses skips an empty one, but Anthropic's docs warn that a variable set to an empty string can occupy its slot; unset it rather than empty it.)
+
+In the Claude Console (Workload identity → Connect workload → Google Cloud), the rule needs the issuer `https://accounts.google.com`, the audience `https://api.anthropic.com`, the bot and admin services' service accounts by `sub` (their numeric unique ID) and `email`, an Anthropic service account in the bots' workspace, and the scope `workspace:developer`. Whether every Managed Agents call sibot makes, memory stores included, works under that scope is still to be checked at the first deploy.
 
 ## Master key
 

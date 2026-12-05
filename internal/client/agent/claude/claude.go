@@ -25,11 +25,26 @@ var (
 )
 
 type Config struct {
-	// APIKey falls back to ANTHROPIC_API_KEY when empty.
+	// APIKey, when set, is the credential. Otherwise the SDK finds one:
+	// ANTHROPIC_API_KEY, a profile, or workload identity federation from
+	// ANTHROPIC_FEDERATION_RULE_ID and friends with an identity token file.
 	APIKey string
+	// Federation, when set (and APIKey isn't), exchanges the identity tokens
+	// it supplies for short-lived API tokens, which the SDK renews.
+	Federation *Federation
 	// BaseURL falls back to ANTHROPIC_BASE_URL, then the production API.
 	BaseURL    string
 	HTTPClient *http.Client
+}
+
+// Federation is workload identity federation with a token source of the
+// caller's, such as Google Cloud's metadata server.
+type Federation struct {
+	IdentityToken    func(ctx context.Context) (string, error)
+	RuleID           string
+	OrganizationID   string
+	ServiceAccountID string
+	WorkspaceID      string
 }
 
 type Client struct {
@@ -38,8 +53,15 @@ type Client struct {
 
 func New(cfg Config) *Client {
 	opts := []option.RequestOption{option.WithHeader("anthropic-beta", betaHeader)}
-	if cfg.APIKey != "" {
+	switch {
+	case cfg.APIKey != "":
 		opts = append(opts, option.WithAPIKey(cfg.APIKey))
+	case cfg.Federation != nil:
+		f := cfg.Federation
+		opts = append(opts, option.WithFederationTokenProvider(f.IdentityToken, option.FederationOptions{
+			FederationRuleID: f.RuleID, OrganizationID: f.OrganizationID,
+			ServiceAccountID: f.ServiceAccountID, WorkspaceID: f.WorkspaceID,
+		}))
 	}
 	if cfg.BaseURL != "" {
 		opts = append(opts, option.WithBaseURL(cfg.BaseURL))

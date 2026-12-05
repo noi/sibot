@@ -324,12 +324,13 @@ iap_client_set() {
 # iap_own_client sets IAP's OAuth client to one made by hand. The secret
 # goes to IAP through a file only this user can read, removed right after.
 iap_own_client() {
-	say "1. Create an OAuth client: Create client, Application type: Web application, name: sibot IAP, Create."
-	say "   Copy its client ID and secret."
+	say "3. Clients: Create client; Application type: Web application; Name: sibot IAP; Create."
+	say "   Copy the client ID and the secret from the dialog that follows (the secret may not be shown again)."
 	open_url "https://console.cloud.google.com/auth/clients?project=$PROJECT"
 	ask client_id "Client ID"
 	[ -n "$client_id" ] || die "no client ID"
-	say "2. Open the client, add this Authorized redirect URI, and Save:"
+	say ""
+	say "4. Open that client, add this Authorized redirect URI, and Save:"
 	say "   https://iap.googleapis.com/v1/oauth/clientIds/$client_id:handleRedirect"
 	pause
 	printf 'Client secret (not shown): ' >&2
@@ -352,7 +353,7 @@ elif iap_client_set; then
 	say "IAP has an OAuth client for the project"
 else
 	say "In a project outside an organization, IAP needs an OAuth client of the project's own,"
-	say "which Google lets you make only in the console. Three pages:"
+	say "which Google lets you make only in the console. Three pages, then setup hands the client to IAP:"
 	say ""
 	say "1. Branding: Get started; App name: sibot; User support email: yours; Next;"
 	say "   Audience: External; Next; Contact information: yours; Next; agree; Create."
@@ -364,14 +365,14 @@ else
 	open_url "https://console.cloud.google.com/auth/audience?project=$PROJECT"
 	pause
 	say ""
-	say "3. Identity-Aware Proxy, Applications tab: open the project's settings (the More options menu"
-	say "   above the list, then Settings); under Custom OAuth, Auto Generate Credentials; Save."
-	say "   (There are no applications yet: make deploy adds sibot-admin, which uses these settings.)"
-	open_url "https://console.cloud.google.com/security/iap?project=$PROJECT"
-	pause
+	say ""
+	# The IAP page has no project settings to auto-generate a client in
+	# while there is no application, so the client is made by hand and set
+	# on the project, where sibot-admin picks it up once make deploy makes it.
+	iap_own_client
 	while ! iap_client_set; do
 		say "IAP's project settings show no OAuth client yet."
-		say "  r) check again   m) make a client by hand and give it to IAP here   s) skip for now"
+		say "  r) check again   m) give IAP a client again   s) skip for now"
 		ask choice "Choice" r
 		case $choice in
 		m) iap_own_client ;;

@@ -301,13 +301,14 @@ Run it once. It asks for what it needs, and remembers the answers in `deploy/set
 
 #### The IAP clicks
 
-`make setup` opens each page and waits for Enter:
+`make setup` opens each page and waits:
 
 1. **Branding** (`console.cloud.google.com/auth/branding`): Get started; App name `sibot`; your email as the support email; Audience **External**; your email as the contact; agree; Create.
 2. **Audience** (`console.cloud.google.com/auth/audience`): under Test users, add yourself and everyone else in `admin_members`. While the app is in testing, only test users can sign in.
-3. **Identity-Aware Proxy** (`console.cloud.google.com/security/iap`), Applications tab: open the project's settings (More options above the list, then Settings); under Custom OAuth, **Auto Generate Credentials**; Save. The list is still empty: the settings are the project's, and `sibot-admin` uses them once `make deploy` makes it.
+3. **Clients** (`console.cloud.google.com/auth/clients`): Create client, of type **Web application**; copy its ID and secret from the dialog (the secret may not be shown again) and paste the ID into setup.
+4. Add the redirect URI setup prints (`https://iap.googleapis.com/v1/oauth/clientIds/<client ID>:handleRedirect`) to the client and save, then paste the secret (not shown).
 
-Then it checks with `gcloud iap settings get` that IAP has a client. If the console doesn't offer project settings, choose `m`: you make a Web application client on the Clients page, add the redirect URI it prints, and paste the client's ID and secret; it gives them to IAP with `gcloud iap settings set`, through a file only you can read, deleted at once.
+Setup gives the client to IAP at the project level with `gcloud iap settings set`, through a file only you can read, deleted at once, and checks it with `gcloud iap settings get`. `sibot-admin` uses it once `make deploy` makes it. (The IAP page's own "Auto Generate Credentials" lives in an application's settings, and there is no application before the first deploy.)
 
 ### `make deploy`
 

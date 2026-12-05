@@ -34,6 +34,9 @@ internal/client/gcp/    Google Cloud's metadata server: the identity token for w
 internal/iap/           verifies Identity-Aware Proxy's signed header, for the admin service on Cloud Run
 internal/repos/         the GitHub App and the repositories each bot mounts; mints and renews their tokens
 web/                    the admin UI (React)
+deploy/                 OpenTofu for Google Cloud, and make deploy's script
+scripts/                helpers behind make targets
+Makefile                every command: make lists them
 ```
 
 The depguard rules in `.golangci.yml` enforce the import restrictions, including keeping `database/sql` and the SQLite driver inside `internal/store/`.
@@ -41,11 +44,12 @@ The depguard rules in `.golangci.yml` enforce the import restrictions, including
 ## Running sibot
 
 ```sh
-(cd web && npm ci && npm run build)                         # the admin UI, embedded by go build
-go run ./cmd/sibot keygen -o ~/.config/sibot/master.key   # once; see Master key
+make keygen     # once: a master key in ~/.config/sibot/master.key; see Master key
 export ANTHROPIC_API_KEY=sk-ant-... SIBOT_MASTER_KEY_FILE=~/.config/sibot/master.key
-go run ./cmd/sibot run          # admin UI on http://127.0.0.1:8484
+make run        # admin UI on http://127.0.0.1:8484
 ```
+
+`make run` builds the admin UI (`npm ci` only when `web/package-lock.json` changed, then `npm run build`) and `bin/sibot` with it embedded, and runs `bin/sibot run`. sibot reads its settings from the environment, so `SIBOT_DB`, `SIBOT_ADMIN_ADDR` and the rest pass straight through; flags go in `ARGS`, as in `make run ARGS='-db /tmp/try.db'`. `make` alone lists every target.
 
 `sibot run` runs every enabled bot and serves the admin API. It takes `-db url` (or `SIBOT_DB`, default `sibot.db`; see [The database](#the-database)) and `-admin-addr` (or `SIBOT_ADMIN_ADDR`, default `127.0.0.1:8484`). It stops on SIGINT or SIGTERM, after telling the threads with an unfinished turn that the answer was cut off.
 
@@ -56,8 +60,8 @@ Only one sibot may run the bots on a database: Socket Mode spreads an app's even
 `sibot run` is the bot service and the admin service in one process, for running on one machine. They can also run apart, on one database:
 
 ```sh
-go run ./cmd/sibot bot     # runs the bots; no listener
-go run ./cmd/sibot admin   # the admin UI and API
+make bot     # sibot bot: runs the bots; no listener
+make admin   # sibot admin: the admin UI and API
 ```
 
 The two talk only through the database. The admin service saves what should be (a bot enabled or not, its tokens, channels, users and settings) and never touches a running bot; the bot service watches the database and brings the running bots in line within a second or two, reconnecting a bot whose tokens were replaced and applying anything else without reconnecting. It writes each bot's state back (running, starting, error and why), and refreshes it every 30 seconds; the admin UI shows an enabled bot as starting while no fresh report says it runs. Deleting a running bot disables it first and waits up to 30 seconds for it to stop, so its turns can wrap up before its sessions are archived.
@@ -179,8 +183,10 @@ The credentials sibot keeps in its database (Slack tokens, the GitHub App's priv
 sibot never makes the key itself: on a host whose disk doesn't survive a restart, a key made at startup would replace the old one and leave every stored credential unreadable. Make one once and keep it:
 
 ```sh
-go run ./cmd/sibot keygen -o ~/.config/sibot/master.key   # a new file, mode 0600; never overwrites
+make keygen   # sibot keygen -o ~/.config/sibot/master.key: a new file, mode 0600; never overwrites
 ```
+
+`make keygen SIBOT_MASTER_KEY_FILE=<path>` writes it elsewhere.
 
 Pass it as a file with `SIBOT_MASTER_KEY_FILE` (systemd `LoadCredential`, Docker and Kubernetes secrets are files), or, where a file can't be mounted, the key itself in `SIBOT_MASTER_KEY`. Setting both is an error. `sibot keygen` without `-o` prints a key instead.
 
@@ -259,20 +265,19 @@ What has to be done by hand, once:
    gcloud storage buckets update gs://<project>-tofu-state --versioning
    ```
 
-   `tofu init` takes the bucket's name with `-backend-config=bucket=<name>`, or from a git-ignored `deploy/backend.hcl` (`bucket = "<name>"`) with `-backend-config=backend.hcl`; no project's name is committed. The state can hold sensitive values, so give access to the bucket only to the people who run `tofu`; not to the services' or the build's service accounts.
+   `make tofu-init` passes the bucket's name to `tofu init` from `TF_STATE_BUCKET` (`-backend-config=bucket=<name>`), or else from a git-ignored `deploy/backend.hcl` (`bucket = "<name>"`); no project's name is committed. The state can hold sensitive values, so give access to the bucket only to the people who run `tofu`; not to the services' or the build's service accounts.
 3. **The secret, then the rest.** The services mount the master key, so it must have a value before they are made:
 
    ```sh
-   cd deploy
-   cp terraform.tfvars.example terraform.tfvars   # project_id, region, admin_members, deployers
-   tofu init -backend-config=bucket=<project>-tofu-state
-   tofu apply -target=google_secret_manager_secret.master_key
-   go run ../cmd/sibot keygen | gcloud secrets versions add sibot-master-key --data-file=- --project <project>
-   tofu apply
+   cp deploy/terraform.tfvars.example deploy/terraform.tfvars   # project_id, region, admin_members, deployers
+   make tofu-init TF_STATE_BUCKET=<project>-tofu-state
+   make tofu-apply TOFU_ARGS=-target=google_secret_manager_secret.master_key
+   go run ./cmd/sibot keygen | gcloud secrets versions add sibot-master-key --data-file=- --project <project>
+   make tofu-apply
    ```
 
-   The key goes from `keygen` straight into Secret Manager; keep no other copy you don't need. The services start with a placeholder image until the first `make deploy`. In a project without an organization, the first IAP setup may need the console (Security → Identity-Aware Proxy), since its OAuth client can't be made programmatically.
-4. **Anthropic workload identity federation.** In the Claude Console, Workload identity → Connect workload → Google Cloud, make a federation rule for the issuer `https://accounts.google.com`, the audience `https://api.anthropic.com`, and the two service accounts in `tofu output anthropic_federation_subjects` (match `sub` and `email`), targeting a service account in the bots' workspace with the scope `workspace:developer`. Put the rule's ID, the organization ID and the workspace ID in `anthropic` in `terraform.tfvars` and `tofu apply` again. See [Claude API credentials](#claude-api-credentials).
+   `make tofu-plan` and `make tofu-apply` run `tofu plan` and `tofu apply` in `deploy/`, with `TOFU_ARGS` added; `tofu apply` shows the plan and asks before changing anything. The key goes from `keygen` straight into Secret Manager; keep no other copy you don't need. The services start with a placeholder image until the first `make deploy`. In a project without an organization, the first IAP setup may need the console (Security → Identity-Aware Proxy), since its OAuth client can't be made programmatically.
+4. **Anthropic workload identity federation.** In the Claude Console, Workload identity → Connect workload → Google Cloud, make a federation rule for the issuer `https://accounts.google.com`, the audience `https://api.anthropic.com`, and the two service accounts in `tofu output anthropic_federation_subjects` (match `sub` and `email`), targeting a service account in the bots' workspace with the scope `workspace:developer`. Put the rule's ID, the organization ID and the workspace ID in `anthropic` in `terraform.tfvars` and `make tofu-apply` again. See [Claude API credentials](#claude-api-credentials).
 5. **Deploy**, as below.
 6. **Slack.** Open the admin UI (`tofu output admin_url`) as one of `admin_members`. New bots' manifests point Slack at `<bot_url>/slack/events` already. An app made for Socket Mode needs moving by hand: under Socket Mode, turn it off; under Event Subscriptions, set the Request URL to `<bot_url>/slack/events` (Slack checks it at once); then paste the app's Signing Secret (Basic Information → App Credentials) with its bot token on the bot's Slack app tab.
 
@@ -289,7 +294,7 @@ You need `gcloud`, signed in (`gcloud auth login`) as one of `deployers` in `ter
 Then, on an up-to-date `main`:
 
 ```sh
-make deploy
+make deploy   # runs deploy/deploy.sh
 ```
 
 It stops with a message unless gcloud has an active account, `deploy.env` sets everything, the working tree is clean (untracked files count), and HEAD is `origin/main` after a fetch, so what ships is what CI tested. `ALLOW_UNPUSHED=1 make deploy` deploys another commit anyway, with a warning.
@@ -310,27 +315,25 @@ gcloud run services update-traffic sibot-admin --to-revisions <revision>=100 --r
 
 Traffic then stays on that revision until the next `make deploy`, which sends it to the new one. To roll back by code instead, revert on `main` and deploy.
 
+`make logs` prints both services' recent logs (`gcloud run services logs read`, `LOG_LIMIT` entries each, 50 by default), with the project and region from `deploy/deploy.env`.
+
 ## Development
 
 ```sh
-go test ./...
-golangci-lint run
-(cd web && npm run typecheck && npm run lint && npm run build)
+make check            # what CI runs: make web, make lint and make test
+make test-firestore   # the Firestore store's tests, against the emulator
+make fmt              # go fmt ./... and tofu fmt deploy
+make clean            # bin/ and the built UI; never the database, keys or OpenTofu state
 ```
 
-The Firestore store's tests (the conformance suite, and the lease and TTL tests of its own) run against the Firestore emulator, and are skipped unless `FIRESTORE_EMULATOR_HOST` is set. The emulator needs Java 21 or newer; either of these starts it:
+`make lint` is `go vet ./...`, `golangci-lint run` (set `GOLANGCI_LINT` to use another binary, e.g. `make lint GOLANGCI_LINT=$HOME/go/bin/golangci-lint`) and the admin UI's `npm run typecheck` and `npm run lint`. `make test` is `go test ./...`. CI runs `make check` and `make test-firestore`, so they can't drift apart.
+
+The Firestore store's tests (the conformance suite, and the lease and TTL tests of its own) run against the Firestore emulator, and are skipped unless `FIRESTORE_EMULATOR_HOST` is set. `make test-firestore` (`scripts/test-firestore.sh`) starts the emulator on 127.0.0.1:8681 (`FIRESTORE_EMULATOR_PORT` changes it), runs `go test ./internal/store/...` against it, and stops it however the tests end. It uses gcloud's emulator if `gcloud` is installed, and otherwise the one `firebase-tools` downloads, which you fetch once:
 
 ```sh
-gcloud emulators firestore start --host-port=127.0.0.1:8681
-# or, without gcloud: download the emulator once, then run it
 npx firebase-tools setup:emulators:firestore
-java -jar ~/.cache/firebase/emulators/cloud-firestore-emulator-v*.jar --host 127.0.0.1 --port 8681
 ```
 
-then:
+The emulator needs Java 21 or newer, as `java` on `PATH` or named by `JAVA` (for Homebrew's: `make test-firestore JAVA=/opt/homebrew/opt/openjdk@21/bin/java`).
 
-```sh
-FIRESTORE_EMULATOR_HOST=127.0.0.1:8681 go test ./internal/store/...
-```
-
-For UI work, run `sibot run` and `npm run dev` in `web/`; Vite proxies `/api` to it.
+For UI work, run `make run` and, alongside it, `make dev-web` (`npm run dev` in `web/`); Vite proxies `/api` to `SIBOT_ADMIN_ADDR`, `127.0.0.1:8484` unless set.

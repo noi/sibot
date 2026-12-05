@@ -22,20 +22,14 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - name: Admin UI
-        working-directory: web
-        run: |
-          npm ci
-          npm run typecheck
-          npm run lint
-          npm run build
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - run: go vet ./...
+      # Installs golangci-lint on PATH for make lint, which runs it.
       - uses: golangci/golangci-lint-action@v9
         with:
           version: v2.15.0
+          install-only: true
       # The Firestore store's tests run against the emulator.
       - uses: actions/setup-java@v6
         with:
@@ -44,11 +38,5 @@ jobs:
       - uses: google-github-actions/setup-gcloud@v3
         with:
           install_components: cloud-firestore-emulator
-      - name: Start the Firestore emulator
-        run: |
-          gcloud emulators firestore start --host-port=127.0.0.1:8681 > "$RUNNER_TEMP/emulator.log" 2>&1 &
-          for i in $(seq 60); do curl -sf http://127.0.0.1:8681 > /dev/null && exit 0; sleep 1; done
-          cat "$RUNNER_TEMP/emulator.log"; exit 1
-      - run: go test ./...
-        env:
-          FIRESTORE_EMULATOR_HOST: 127.0.0.1:8681
+      - run: make check
+      - run: make test-firestore

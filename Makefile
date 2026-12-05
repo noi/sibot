@@ -21,7 +21,7 @@ ADMIN_CLOUD_ADDR ?= 127.0.0.1:8486
 # which impersonate sibot-admin. Your own (~/.config/gcloud), which OpenTofu
 # uses, are left alone.
 ADMIN_CLOUD_GCLOUD_CONFIG ?= $(HOME)/.config/sibot/gcloud
-ADMIN_ENV_CHECK = [ -f deploy/admin.env ] || { echo "$@: deploy/admin.env is missing; make it with: tofu -chdir=deploy output -raw admin_env > deploy/admin.env" >&2; exit 1; }
+ADMIN_ENV_CHECK = grep -qs "^ADMIN_SERVICE_ACCOUNT=." deploy/admin.env || { echo "$@: deploy/admin.env is missing or has no ADMIN_SERVICE_ACCOUNT; make it with: tofu -chdir=deploy output -raw admin_env > deploy/admin.env" >&2; exit 1; }
 # Extra flags for tofu-plan and tofu-apply, e.g. TOFU_ARGS=-target=<resource>.
 TOFU_ARGS ?=
 # What admin-cloud needs and nothing that bills by the hour: the APIs,

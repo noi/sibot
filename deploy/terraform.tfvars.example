@@ -1,0 +1,10 @@
+project_id    = "my-sibot-project"
+region        = "asia-northeast1"
+admin_members = ["user:you@example.com"]
+
+# After the Claude Console's federation rule exists (second apply):
+# anthropic = {
+#   rule_id         = "fdrl_..."
+#   organization_id = "00000000-0000-0000-0000-000000000000"
+#   workspace_id    = "wrkspc_..."
+# }

@@ -1,0 +1,12 @@
+.git
+.github
+.claude
+deploy
+web/node_modules
+web/dist
+!web/dist/.gitkeep
+*.db
+*.db-*
+*.db.lock
+.env
+.env.*

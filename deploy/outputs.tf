@@ -20,7 +20,7 @@ output "deploy_env" {
 }
 
 output "anthropic_federation_subjects" {
-  description = "For the Claude Console's federation rule: the services' service accounts, by email and numeric ID (the sub claim)."
+  description = "For the Claude Console's federation rules, one per service: the services' service accounts, by email and numeric ID (the sub claim)."
   value = {
     for k, sa in { bot = google_service_account.bot, admin = google_service_account.admin } :
     k => { email = sa.email, sub = sa.unique_id }

@@ -36,7 +36,8 @@ internal/client/gcp/    Google Cloud: the metadata server's identity token for w
 internal/iap/           verifies Identity-Aware Proxy's signed header, for the admin service on Cloud Run
 internal/repos/         the GitHub App and the repositories each bot mounts; mints and renews their tokens
 web/                    the admin UI (React)
-deploy/                 OpenTofu for Google Cloud, and make deploy's script
+deploy/                 OpenTofu for Google Cloud, and the scripts behind make setup, deploy and teardown
+  tool/                 what those scripts can't do in shell: read OpenTofu's JSON, call Anthropic's Admin API
 scripts/                helpers behind make targets
 Makefile                every command: make lists them
 ```
@@ -176,7 +177,7 @@ On Cloud Run, with a federation rule set and none of the others, sibot gets the 
 
 An API key takes precedence over federation, so leave `ANTHROPIC_API_KEY` unset where federation should be used. (The SDK version sibot uses skips an empty one, but Anthropic's docs warn that a variable set to an empty string can occupy its slot; unset it rather than empty it.)
 
-Each Cloud Run service has its own federation rule, matching its own service account, so either can be revoked alone; the services' `ANTHROPIC_FEDERATION_RULE_ID`s differ and the rest is shared. In the Claude Console, each rule needs the issuer `https://accounts.google.com`, the audience `https://api.anthropic.com`, the service's service account by both `sub` (its numeric unique ID) and `email` (never a subject prefix), and the scope `workspace:developer`; both rules target the same Anthropic service account in the bots' workspace. Whether every Managed Agents call sibot makes, memory stores included, works under that scope is still to be checked at the first deploy.
+Each Cloud Run service has its own federation rule, matching its own service account, so either can be revoked alone; the services' `ANTHROPIC_FEDERATION_RULE_ID`s differ and the rest is shared. `make setup` makes them through Anthropic's Admin API: each rule has the issuer `https://accounts.google.com`, the audience `https://api.anthropic.com`, the service's service account by both `sub` (its numeric unique ID) and `email` (never a subject prefix), and the scope `workspace:developer`; both rules target the same Anthropic service account, a member of the bots' workspace. Whether every Managed Agents call sibot makes, memory stores included, works under that scope is still to be checked at the first deploy.
 
 ## Master key
 
@@ -256,61 +257,71 @@ sibot runs on Cloud Run as two services from one image (`Dockerfile`: a static b
 - **sibot-bot** (`sibot bot`): public, since Slack posts events to it; one instance with CPU always allocated; reads the master key from Secret Manager as a file.
 - **sibot-admin** (`sibot admin`): behind IAP on the service itself, billed per request and scaled to zero.
 
-State is in Firestore. `deploy/` describes the infrastructure in OpenTofu: the APIs, the image repository, the Firestore database with its TTL policy and indexes, the master key's secret (not its value), a service account per service with only Firestore and the master key, both services, IAP access, and what `make deploy` needs (a build service account, a bucket for the uploaded source, and the deployers' rights). `.github/workflows/ci.yml` only tests: every pull request and push to `main` (the Firestore tests against the emulator). GitHub has no access to the project; deploys are run by hand with `make deploy`. OpenTofu leaves the services' image to it.
+State is in Firestore. Two commands set it all up:
 
-What has to be done by hand, once:
+```sh
+make setup    # once: the project, its base infrastructure and Anthropic federation; asks as it goes
+make deploy   # every release: builds the checked-out commit and deploys both services
+```
 
-1. **The project.** Create a GCP project with billing, and sign in for OpenTofu: `gcloud auth application-default login`.
-2. **The state bucket.** OpenTofu keeps its state in GCS (`backend "gcs"` in `deploy/versions.tf`, prefix `sibot`). The bucket isn't managed by the module, since it must exist before the first `tofu init`. Make it once, in the project's region, with versioning so a bad state write can be undone:
+### Before you start
+
+- **Tools:** `gcloud`, `tofu` (OpenTofu), `ant` (Anthropic's CLI) and `go`. `make setup` checks for them and says how to install what is missing; with Homebrew:
+
+  ```sh
+  brew install --cask gcloud-cli
+  brew install opentofu anthropics/tap/ant go
+  ```
+
+- **A Google account** that can create projects, and a billing account (`make setup` links an open one, or waits while you create one).
+- **An Anthropic organization** in which you are an admin, and the workspace the bots should use.
+- This repository, on an up-to-date `main`.
+
+### `make setup`
+
+Run it once. It asks for what it needs, and remembers the answers in `deploy/setup.env` (not committed). Run it again at any time: it skips what is done, so after a failure it picks up where it stopped. In order:
+
+1. **Tools and sign-in.** Checks the tools, and offers to run `gcloud auth login` and `gcloud auth application-default login` (OpenTofu uses the latter) if they haven't been.
+2. **Project.** A new project (you choose its ID), or one you have.
+3. **Billing.** Lists your open billing accounts and links the one you pick. With none, it opens the console's billing page and waits.
+4. **Region.** `asia-northeast1` unless you say otherwise. It holds the services, the images and the Firestore database, whose location can never be changed.
+5. **OpenTofu.** Creates the state bucket `<project>-tofu-state` (versioned, uniform bucket-level access, public access prevented), writes `deploy/terraform.tfvars` with you as the only admin and deployer, and runs `tofu init` and `tofu apply`, which shows the plan and waits for `yes`. This makes everything but the two services: the first `make deploy` makes those.
+6. **Master key.** If the `sibot-master-key` secret has no value, makes a key with `sibot keygen` and puts it straight into Secret Manager; no other copy is written.
+7. **Anthropic workload identity federation**, through Anthropic's Admin API. It asks you to sign in to Anthropic as an organization admin (an Admin API key won't do; it offers to run this):
 
    ```sh
-   gcloud storage buckets create gs://<project>-tofu-state --project <project> --location <region> \
-     --uniform-bucket-level-access --public-access-prevention
-   gcloud storage buckets update gs://<project>-tofu-state --versioning
+   ant auth login --profile sibot-setup --scope org:admin
    ```
 
-   `make tofu-init` passes the bucket's name to `tofu init` from `TF_STATE_BUCKET` (`-backend-config=bucket=<name>`), or else from a git-ignored `deploy/backend.hcl` (`bucket = "<name>"`); no project's name is committed. The state can hold sensitive values, so give access to the bucket only to the people who run `tofu`; not to the services' or the build's service accounts.
-3. **The secret, then the rest.** The services mount the master key, so it must have a value before they are made:
+   Then you pick the bots' workspace, and it reuses the organization's Google issuer (`https://accounts.google.com`) or makes one, makes the Anthropic service account `sibot-<project>` and adds it to the workspace, and makes one federation rule per service, `sibot-<project>-bot` and `sibot-<project>-admin`, each matching its service's Google service account by both `sub` and `email`. It writes the rules' IDs into `deploy/anthropic.auto.tfvars`. See [Claude API credentials](#claude-api-credentials).
+8. **Sign-in to the admin UI.** In a project outside an organization, IAP needs an OAuth client of the project's own, which Google lets you make only in the console: see [the IAP clicks](#the-iap-clicks). In an organization there is nothing to do.
+9. **`deploy/deploy.env`**, the settings `make deploy` reads.
 
-   ```sh
-   cp deploy/terraform.tfvars.example deploy/terraform.tfvars   # project_id, region, admin_members, deployers
-   make tofu-init TF_STATE_BUCKET=<project>-tofu-state
-   make tofu-apply TOFU_ARGS=-target=google_secret_manager_secret.master_key
-   go run ./cmd/sibot keygen | gcloud secrets versions add sibot-master-key --data-file=- --project <project>
-   make tofu-apply
-   ```
+#### The IAP clicks
 
-   `make tofu-plan` and `make tofu-apply` run `tofu plan` and `tofu apply` in `deploy/`, with `TOFU_ARGS` added; `tofu apply` shows the plan and asks before changing anything. The key goes from `keygen` straight into Secret Manager; keep no other copy you don't need. The services start with a placeholder image until the first `make deploy`. In a project without an organization, the first IAP setup may need the console (Security → Identity-Aware Proxy), since its OAuth client can't be made programmatically.
-4. **Anthropic workload identity federation.** One federation rule per service, so each service can be revoked alone. `tofu output anthropic_federation_subjects` lists both services' service accounts, each by `email` and `sub` (its numeric unique ID).
-   1. **The bot's rule.** In the Claude Console, Workload identity → Connect workload → Google Cloud. The wizard makes the issuer (`https://accounts.google.com`), an Anthropic service account and a rule. Give the rule the audience `https://api.anthropic.com`, match the bot service's account by both `sub` and `email`, and target an Anthropic service account in the bots' workspace with the scope `workspace:developer`.
-   2. **The admin service's rule.** The same, for the admin service's account: reuse the Google issuer and the Anthropic service account from the bot's rule rather than making new ones. Anthropic's docs don't spell out the Console path for adding a rule to an existing issuer; if the Console doesn't offer one, make it with the API, `POST /v1/organizations/federation_rules`, which needs an OAuth token with the `org:admin` scope (for example from `ant auth login --scope org:admin`); see [Workload identity federation](https://platform.claude.com/docs/en/manage-claude/workload-identity-federation).
-   3. Put the rules' IDs (`bot_rule_id`, `admin_rule_id`), the organization ID and the workspace ID in `anthropic` in `terraform.tfvars` and `make tofu-apply` again. A service whose rule ID is left out gets no federation settings, so the bot's rule alone is enough to start.
+`make setup` opens each page and waits for Enter:
 
-   See [Claude API credentials](#claude-api-credentials) and [Anthropic's guide for Google Cloud](https://platform.claude.com/docs/en/build-with-claude/wif-providers/gcp).
-5. **Deploy**, as below.
-6. **Slack.** Open the admin UI (`tofu output admin_url`) as one of `admin_members`. New bots' manifests point Slack at `<bot_url>/slack/events` already. An app made for Socket Mode needs moving by hand: under Socket Mode, turn it off; under Event Subscriptions, set the Request URL to `<bot_url>/slack/events` (Slack checks it at once); then paste the app's Signing Secret (Basic Information → App Credentials) with its bot token on the bot's Slack app tab.
+1. **Branding** (`console.cloud.google.com/auth/branding`): Get started; App name `sibot`; your email as the support email; Audience **External**; your email as the contact; agree; Create.
+2. **Audience** (`console.cloud.google.com/auth/audience`): under Test users, add yourself and everyone else in `admin_members`. While the app is in testing, only test users can sign in.
+3. **Identity-Aware Proxy** (`console.cloud.google.com/security/iap`), Applications tab: open the project's settings (More options above the list, then Settings); under Custom OAuth, **Auto Generate Credentials**; Save. The list is still empty: the settings are the project's, and `sibot-admin` uses them once `make deploy` makes it.
 
-Bots made with a local `sibot run` stay in its SQLite file: there is no copy to Firestore, so make them again in the deployed admin UI (each with its own Slack app, or move the app as in step 6).
+Then it checks with `gcloud iap settings get` that IAP has a client. If the console doesn't offer project settings, choose `m`: you make a Web application client on the Clients page, add the redirect URI it prints, and paste the client's ID and secret; it gives them to IAP with `gcloud iap settings set`, through a file only you can read, deleted at once.
 
 ### `make deploy`
 
-You need `gcloud`, signed in (`gcloud auth login`) as one of `deployers` in `terraform.tfvars`, and `deploy/deploy.env` (git-ignored), with the project, region, image repository, build service account and source bucket. Make it from the OpenTofu state, or by hand from `deploy/deploy.env.example`:
-
 ```sh
-(cd deploy && tofu output -raw deploy_env > deploy.env)
+make deploy
 ```
 
-Then, on an up-to-date `main`:
+It stops with a message unless gcloud has an active account, `deploy/deploy.env` sets everything, the working tree is clean (untracked files count), and HEAD is `origin/main` after a fetch, so what ships is what CI tested. `ALLOW_UNPUSHED=1 make deploy` deploys another commit anyway, with a warning.
 
-```sh
-make deploy   # runs deploy/deploy.sh
-```
+1. **Build.** The image is `<image repository>/sibot:<commit SHA>`. If it exists, the build is skipped; otherwise the source (without what `.gcloudignore` leaves out) goes to Cloud Build, which builds the `Dockerfile` as the build service account (`deploy/cloudbuild.yaml`), so the image is x86_64 whatever machine you run it on, labelled with the commit (`org.opencontainers.image.revision`).
+2. **Deploy.** `tofu plan` of the two services and their IAM alone, with the new image. If the plan changes nothing but the services' image (and sends traffic back to the latest revision after a rollback), it is applied at once; if it changes anything else, it shows the plan and asks first. The first deploy creates the services, so it asks. `sibot-bot` is updated before `sibot-admin`, which depends on its URL; a failure in the first stops the second.
+3. It prints both URLs. After the first deploy, open the admin UI as one of `admin_members` and create a bot. New bots' manifests point Slack at `<bot_url>/slack/events` already; Slack checks that URL when the app is created, which is why both services ship together.
 
-It stops with a message unless gcloud has an active account, `deploy.env` sets everything, the working tree is clean (untracked files count), and HEAD is `origin/main` after a fetch, so what ships is what CI tested. `ALLOW_UNPUSHED=1 make deploy` deploys another commit anyway, with a warning.
+An app made for Socket Mode needs moving by hand: under Socket Mode, turn it off; under Event Subscriptions, set the Request URL to `<bot_url>/slack/events` (Slack checks it at once); then paste the app's Signing Secret (Basic Information → App Credentials) with its bot token on the bot's Slack app tab. Bots made with a local `sibot run` stay in its SQLite file: there is no copy to Firestore, so make them again in the deployed admin UI.
 
-It then uploads the source (without what `.gcloudignore` leaves out) and has Cloud Build build the `Dockerfile` as the build service account (`deploy/cloudbuild.yaml`), so the image is x86_64 whatever machine you run it on. The image is `<image repository>/sibot:<commit SHA>`, labelled with it (`org.opencontainers.image.revision`). It deploys `sibot-bot`, then `sibot-admin`, sends each one's traffic to the new revision, and prints both URLs.
-
-Deployers can submit builds as the build service account and read logs in the project, upload to the source bucket, and deploy the two services as their own service accounts; nothing else. The build service account can push to the image repository, write logs and read the source bucket.
+`make logs` prints both services' recent logs (`gcloud run services logs read`, `LOG_LIMIT` entries each, 50 by default), with the project and region from `deploy/deploy.env`.
 
 ### Rolling back
 
@@ -322,9 +333,36 @@ gcloud run services update-traffic sibot-admin --to-revisions <revision>=100 --r
 # and the same for sibot-bot
 ```
 
-Traffic then stays on that revision until the next `make deploy`, which sends it to the new one. To roll back by code instead, revert on `main` and deploy.
+Traffic stays there until the next `make deploy` (or `make tofu-apply`, which shows it in the plan) sends it back to the latest revision. To roll back by code instead, revert on `main` and deploy; or check out the old commit and run `ALLOW_UNPUSHED=1 make deploy`, which skips the build when that commit's image is still in the repository (it keeps the last 10 images, and any from the last 30 days).
 
-`make logs` prints both services' recent logs (`gcloud run services logs read`, `LOG_LIMIT` entries each, 50 by default), with the project and region from `deploy/deploy.env`.
+### What it costs
+
+The bot service runs all the time: one instance with 1 vCPU and 512 MiB and its CPU always allocated, billed for every second of the month whether or not anyone mentions a bot. Depending on the region's prices, that is in the order of tens of US dollars a month; see [Cloud Run pricing](https://cloud.google.com/run/pricing). The admin service scales to zero and costs nearly nothing; Firestore's `(default)` database, Secret Manager, Artifact Registry and Cloud Build add little at this size.
+
+### Reference
+
+**What `deploy/` manages**, in OpenTofu: the APIs, the image repository, the Firestore database with its TTL policy and indexes, the master key's secret (not its value), a service account per service with only Firestore and the master key, both services, IAP access, and what `make deploy` needs (a build service account, a bucket for the uploaded source, and the deployers' rights). `.github/workflows/ci.yml` only tests: GitHub has no access to the project.
+
+**The services and the image.** The services exist only once `var.image` is set: `make setup` leaves it empty, and `make deploy` passes the new image to `tofu plan` and then writes the deployed image to `deploy/image.auto.tfvars`, which every later apply reads. `make setup`, `make tofu-plan` and `make tofu-apply` first rewrite that file from the state, so an apply on another machine, or after the file is lost, neither rolls the services back nor deletes them. The services also have `prevent_destroy`, so an apply that would delete them fails instead. IAP access (`roles/iap.httpsResourceAccessor` for `admin_members`) is granted on the project's IAP web resources, of which `sibot-admin` is the only one, so it is in place before the service is.
+
+**Local files**, all in `deploy/` and none committed:
+
+| File | Written by | |
+| --- | --- | --- |
+| `setup.env` | `make setup` | its answers, and the IDs of what it made at Anthropic |
+| `terraform.tfvars` | `make setup`, once | `project_id`, `region`, `admin_members`, `deployers`, `state_bucket`; edit it freely |
+| `backend.hcl` | `make setup` | the state bucket, for `tofu init` |
+| `anthropic.auto.tfvars` | `make setup` | the services' federation rules and the organization ID |
+| `image.auto.tfvars` | `make deploy`, `make setup` | the image the services run |
+| `deploy.env` | `make setup` | the project, region, image repository, build service account and source bucket, for `make deploy` |
+
+To deploy from another machine, copy these files, or run `make setup` there and choose the existing project: it finds what exists, and reuses the Anthropic service account and rules by name.
+
+**Deployers** (`deployers` in `terraform.tfvars`) can submit builds as the build service account and read logs, upload to the source bucket, read the image repository, read and write OpenTofu's state, read what the services' plan refers to (a custom role with the project, the enabled APIs, and the master key secret's metadata and IAM, never its value), and update the two services as their own service accounts; nothing else. The build service account can push to the image repository, write logs and read the source bucket. The first deploy creates the services and their IAM, which takes the project's owner; so does anything `make deploy` asks about. The state can hold sensitive values, so the state bucket is for the people who run `tofu` alone, never the services' or the build's service accounts.
+
+**Advanced targets.** `make tofu-plan` and `make tofu-apply` run `tofu plan` and `tofu apply` in `deploy/` with `TOFU_ARGS` added, for changes to the infrastructure outside a deploy; `tofu apply` shows the plan and asks. `make tofu-init` passes the state bucket from `TF_STATE_BUCKET`, or else from `deploy/backend.hcl`.
+
+**Tearing down.** `make teardown` lists what goes, asks you to type the project ID, deletes the project (Google keeps it for 30 days; `gcloud projects undelete <project>` restores it) and the local files above, and prints the `ant` commands that archive the Anthropic service account and rules. The bots' Claude agents, environments and memory stores stay in the workspace.
 
 ## Development
 

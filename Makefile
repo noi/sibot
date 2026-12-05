@@ -28,13 +28,24 @@ WEB_SRC := $(shell find web/src web/public -type f 2> /dev/null) \
 	web/index.html web/package.json web/vite.config.ts web/tsconfig.json \
 	web/tsconfig.app.json web/tsconfig.node.json
 
-.PHONY: help web build run bot admin dev-web keygen test test-firestore lint fmt check \
-	tofu-init tofu-plan tofu-apply deploy logs clean
+.PHONY: help setup deploy teardown web build run bot admin dev-web keygen test test-firestore \
+	lint fmt check tofu-init tofu-plan tofu-apply logs clean
 
 help: ## List the targets
 	@awk 'BEGIN { FS = ":.*## " } \
 		/^##@ / { printf "\n%s\n", substr($$0, 5) } \
 		/^[a-z-]+:.*## / { printf "  %-15s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
+
+##@ Deploying to Google Cloud (see README.md)
+
+setup: ## Once: the Google Cloud base and Anthropic federation; asks as it goes, resumes when run again
+	GO=$(GO) TOFU=$(TOFU) deploy/setup.sh
+
+deploy: ## Build HEAD with Cloud Build (unless built) and deploy both services; the first one creates them
+	GO=$(GO) TOFU=$(TOFU) deploy/deploy.sh
+
+teardown: ## Delete the Google Cloud project, once you type its ID
+	GO=$(GO) TOFU=$(TOFU) deploy/teardown.sh
 
 ##@ Admin UI and binary
 
@@ -87,7 +98,7 @@ fmt: ## gofmt the Go code and tofu fmt deploy/
 
 check: web lint test ## What CI runs, apart from test-firestore
 
-##@ Infrastructure and deploy (see "Deploying to Google Cloud" in README.md)
+##@ Infrastructure, advanced (make setup and make deploy run these steps themselves)
 
 tofu-init: ## tofu init with the state bucket from TF_STATE_BUCKET or deploy/backend.hcl
 	@if [ -n "$(TF_STATE_BUCKET)" ]; then \
@@ -98,14 +109,13 @@ tofu-init: ## tofu init with the state bucket from TF_STATE_BUCKET or deploy/bac
 		echo "tofu-init: set TF_STATE_BUCKET, or write bucket = \"<name>\" to deploy/backend.hcl" >&2; exit 1; \
 	fi
 
-tofu-plan: ## tofu plan
+tofu-plan: ## tofu plan, keeping the deployed image (deploy/image.auto.tfvars)
+	GO=$(GO) TOFU=$(TOFU) deploy/sync-image.sh
 	cd deploy && $(TOFU) plan $(TOFU_ARGS)
 
-tofu-apply: ## tofu apply: shows the plan and asks before applying
+tofu-apply: ## tofu apply, keeping the deployed image: shows the plan and asks before applying
+	GO=$(GO) TOFU=$(TOFU) deploy/sync-image.sh
 	cd deploy && $(TOFU) apply $(TOFU_ARGS)
-
-deploy: ## Build the image with Cloud Build and deploy both services
-	deploy/deploy.sh
 
 logs: ## Recent Cloud Run logs of both services (LOG_LIMIT entries each)
 	@[ -f deploy/deploy.env ] || { echo "logs: deploy/deploy.env is missing; see README.md" >&2; exit 1; }

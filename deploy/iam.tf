@@ -1,6 +1,6 @@
 # The master key that seals the credentials in Firestore. OpenTofu makes the
-# secret but never its value, so the key stays out of the state:
-#   sibot keygen | gcloud secrets versions add sibot-master-key --data-file=-
+# secret but never its value, so the key stays out of the state; make setup
+# adds the value straight from sibot keygen.
 resource "google_secret_manager_secret" "master_key" {
   secret_id = "sibot-master-key"
   replication {

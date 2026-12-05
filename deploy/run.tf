@@ -23,6 +23,9 @@ locals {
   }
 
   admin_service = "sibot-admin"
+
+  # make setup leaves the services out; the first make deploy creates them.
+  deployed = var.image != ""
 }
 
 # The bot service: public, since Slack posts events to it; every request is
@@ -31,6 +34,8 @@ locals {
 # requests. During a deploy the old and new revisions overlap; the Firestore
 # lease keeps the bots running in one of them.
 resource "google_cloud_run_v2_service" "bot" {
+  count = local.deployed ? 1 : 0
+
   name                = "sibot-bot"
   location            = var.region
   ingress             = "INGRESS_TRAFFIC_ALL"
@@ -94,16 +99,27 @@ resource "google_cloud_run_v2_service" "bot" {
     }
   }
 
-  # make deploy deploys new images.
+  # A rollback pins traffic to an old revision by hand; the next deploy or
+  # apply sends it back to the latest.
+  traffic {
+    type    = "TRAFFIC_TARGET_ALLOCATION_TYPE_LATEST"
+    percent = 100
+  }
+
+  # An apply with the image unset would delete the service; this stops it.
+  # Teardown deletes the whole project instead.
   lifecycle {
-    ignore_changes = [template[0].containers[0].image, client, client_version]
+    ignore_changes  = [client, client_version]
+    prevent_destroy = true
   }
 
   depends_on = [google_project_service.apis, google_secret_manager_secret_iam_member.master_key]
 }
 
 resource "google_cloud_run_v2_service_iam_member" "bot_public" {
-  name     = google_cloud_run_v2_service.bot.name
+  count = local.deployed ? 1 : 0
+
+  name     = google_cloud_run_v2_service.bot[0].name
   location = var.region
   role     = "roles/run.invoker"
   member   = "allUsers"
@@ -113,6 +129,8 @@ resource "google_cloud_run_v2_service_iam_member" "bot_public" {
 # itself (no load balancer); sibot checks IAP's signed header on every
 # request too. Billed per request and scaled to zero.
 resource "google_cloud_run_v2_service" "admin" {
+  count = local.deployed ? 1 : 0
+
   name        = local.admin_service
   location    = var.region
   ingress     = "INGRESS_TRAFFIC_ALL"
@@ -144,7 +162,7 @@ resource "google_cloud_run_v2_service" "admin" {
 
       dynamic "env" {
         for_each = merge(local.common_env, local.anthropic_env.admin, {
-          SIBOT_PUBLIC_URL   = google_cloud_run_v2_service.bot.uri
+          SIBOT_PUBLIC_URL   = one(google_cloud_run_v2_service.bot[*].uri)
           SIBOT_IAP_AUDIENCE = "/projects/${data.google_project.this.number}/locations/${var.region}/services/${local.admin_service}"
         })
         content {
@@ -171,8 +189,14 @@ resource "google_cloud_run_v2_service" "admin" {
     }
   }
 
+  traffic {
+    type    = "TRAFFIC_TARGET_ALLOCATION_TYPE_LATEST"
+    percent = 100
+  }
+
   lifecycle {
-    ignore_changes = [template[0].containers[0].image, client, client_version]
+    ignore_changes  = [client, client_version]
+    prevent_destroy = true
   }
 
   depends_on = [google_project_service.apis, google_secret_manager_secret_iam_member.master_key]
@@ -180,18 +204,22 @@ resource "google_cloud_run_v2_service" "admin" {
 
 # IAP calls the service as its service agent; nobody else may invoke it.
 resource "google_cloud_run_v2_service_iam_member" "admin_iap" {
-  name     = google_cloud_run_v2_service.admin.name
+  count = local.deployed ? 1 : 0
+
+  name     = google_cloud_run_v2_service.admin[0].name
   location = var.region
   role     = "roles/run.invoker"
   member   = google_project_service_identity.iap.member
 }
 
-resource "google_iap_web_cloud_run_service_iam_member" "admin_users" {
+# Granted on the project's IAP web resources, which the admin service is the
+# only one of, so access is in place before make deploy creates the service.
+resource "google_iap_web_iam_member" "admin_users" {
   for_each = toset(var.admin_members)
 
-  project                = var.project_id
-  location               = var.region
-  cloud_run_service_name = google_cloud_run_v2_service.admin.name
-  role                   = "roles/iap.httpsResourceAccessor"
-  member                 = each.value
+  project = var.project_id
+  role    = "roles/iap.httpsResourceAccessor"
+  member  = each.value
+
+  depends_on = [google_project_service.apis]
 }

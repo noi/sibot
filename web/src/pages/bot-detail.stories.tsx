@@ -1,7 +1,8 @@
 import preview from "../../.storybook/preview"
+import { reload } from "@/api/store"
 import { AppAt } from "@/stories/app-at"
 import { BOT_ID, ERROR_ID, INCOMPLETE_ID, LONG, LONG_ID, STOPPED_ID } from "@/stories/fixtures"
-import { failingApi, mockApi, pendingApi, serve } from "@/stories/handlers"
+import { failingAfterFirst, failingApi, mockApi, pendingApi, serve } from "@/stories/handlers"
 
 const meta = preview.meta({
   title: "Pages/Bot detail",
@@ -46,6 +47,16 @@ export const NoGitHubApp = meta.story({
 export const Loading = meta.story(serve(pendingApi))
 
 export const ApiError = meta.story(serve(() => failingApi()))
+
+// sibot stopped answering after the first load: the page keeps what it
+// loaded and the sidebar says sibot can't be reached.
+export const ReloadFailing = meta.story({
+  ...serve(() => [...failingAfterFirst(), ...mockApi()]),
+  play: async () => {
+    await reload()
+    await reload()
+  },
+})
 
 // The Slack listings fail; the saved channels and users still show.
 export const AccessListingError = meta.story({

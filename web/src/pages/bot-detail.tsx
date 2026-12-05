@@ -46,7 +46,6 @@ export function BotDetailPage() {
   const [params, setParams] = useSearchParams()
   const { lang, t } = useI18n()
   const bot = db.bots.find((b) => b.id === id)
-  if (!bot && !db.loaded) return <p className="text-muted-foreground text-sm">{t("Loading…")}</p>
   if (!bot) {
     return (
       <EmptyState title={t("Bot not found")} action={<Link to="/bots">{t("Back to bots")}</Link>}>

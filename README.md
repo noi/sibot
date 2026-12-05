@@ -313,8 +313,8 @@ What has to be done by hand, once:
 5. **The admin UI on your machine.** Write `deploy/admin.env` from the state, add the bot service's URL once it exists (new bots' manifests point Slack at it), sign in as `sibot-admin` and start it:
 
    ```sh
-   (cd deploy && tofu output -raw admin_env > admin.env)
-   echo "SIBOT_PUBLIC_URL=$(cd deploy && tofu output -raw bot_url)" >> deploy/admin.env   # after make tofu-apply
+   tofu -chdir=deploy output -raw admin_env > deploy/admin.env
+   echo "SIBOT_PUBLIC_URL=$(tofu -chdir=deploy output -raw bot_url)" >> deploy/admin.env   # after make tofu-apply
    make admin-cloud-login
    make admin-cloud
    ```

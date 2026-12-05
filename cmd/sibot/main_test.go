@@ -403,9 +403,9 @@ func TestClaudeConfig(t *testing.T) {
 	}
 	// Anything else is the SDK's to find, the API key first.
 	for name, extra := range map[string]map[string]string{
-		"an API key":   {"ANTHROPIC_API_KEY": "sk-ant-x"},
-		"a token file": {"ANTHROPIC_IDENTITY_TOKEN_FILE": "/var/run/token"},
-		"no rule":      {"ANTHROPIC_FEDERATION_RULE_ID": ""},
+		"an API key":       {"ANTHROPIC_API_KEY": "sk-ant-x"},
+		"a token file":     {"ANTHROPIC_IDENTITY_TOKEN_FILE": "/var/run/token"},
+		"not on Cloud Run": {"K_SERVICE": ""},
 	} {
 		e := map[string]string{}
 		for k, v := range wif {
@@ -418,24 +418,7 @@ func TestClaudeConfig(t *testing.T) {
 			t.Errorf("%s: %+v, %v", name, c, err)
 		}
 	}
-	// Off Cloud Run (sibot admin on a laptop) the token comes from
-	// Application Default Credentials, which must impersonate a service
-	// account.
-	local := map[string]string{"ANTHROPIC_FEDERATION_RULE_ID": "fdrl_x", "ANTHROPIC_ORGANIZATION_ID": "org"}
-	c, err = claudeConfig(env(local))
-	if err != nil || c.Federation == nil || c.Federation.RuleID != "fdrl_x" {
-		t.Fatalf("not on Cloud Run: %+v, %v", c, err)
-	}
-	adc := filepath.Join(t.TempDir(), "adc.json")
-	if err := os.WriteFile(adc, []byte(`{"type":"authorized_user","client_id":"c","client_secret":"s","refresh_token":"r"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", adc)
-	if _, err := c.Federation.IdentityToken(context.Background()); err == nil || !strings.Contains(err.Error(), "--impersonate-service-account") {
-		t.Errorf("ADC without impersonation: err = %v", err)
-	}
-	// On Cloud Run it is asked of the metadata server with Anthropic's
-	// audience.
+	// The identity token is asked for with Anthropic's audience.
 	var asked string
 	md := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		asked = r.URL.Query().Get("audience") + " " + r.URL.Query().Get("format")

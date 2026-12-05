@@ -1,9 +1,7 @@
 project_id    = "my-sibot-project"
 region        = "asia-northeast1"
-local_admins  = ["user:you@example.com"]
+admin_members = ["user:you@example.com"]
 deployers     = ["user:you@example.com"]
-# Only to open the deployed admin service through IAP as well.
-# admin_members = ["user:you@example.com"]
 
 # After the Claude Console's federation rules exist (second apply); one rule
 # per service, both targeting the same Anthropic service account. A service

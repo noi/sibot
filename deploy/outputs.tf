@@ -4,7 +4,7 @@ output "bot_url" {
 }
 
 output "admin_url" {
-  description = "The deployed admin service, through IAP (optional: make admin-cloud runs it locally)."
+  description = "The admin UI, through IAP."
   value       = google_cloud_run_v2_service.admin.uri
 }
 
@@ -25,20 +25,4 @@ output "anthropic_federation_subjects" {
     for k, sa in { bot = google_service_account.bot, admin = google_service_account.admin } :
     k => { email = sa.email, sub = sa.unique_id }
   }
-}
-
-# Only what make tofu-apply-local creates, so it is complete after that
-# apply too: an output that names a resource left out of a targeted apply
-# comes out null.
-output "admin_env" {
-  description = "The settings make admin-cloud reads, to run the admin UI locally as sibot-admin: tofu output -raw admin_env > admin.env"
-  value = join("", [for k, v in merge(
-    {
-      ADMIN_SERVICE_ACCOUNT   = google_service_account.admin.email
-      SIBOT_DB                = local.db
-      SIBOT_MASTER_KEY_SECRET = "${google_secret_manager_secret.master_key.id}/versions/latest"
-      SIBOT_SLACK_TRANSPORT   = "http"
-    },
-    local.anthropic_env.admin,
-  ) : "${k}=${v}\n"])
 }

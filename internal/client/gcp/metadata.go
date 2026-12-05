@@ -1,8 +1,7 @@
 // Package gcp holds sibot's Google Cloud clients other than Firestore's:
-// identity tokens for a service account, which Anthropic's workload identity
-// federation accepts in place of a stored key, from the metadata server on
-// Cloud Run or from Application Default Credentials that impersonate the
-// service account elsewhere; and secrets from Secret Manager.
+// the metadata server's identity token for the workload's service account,
+// which Anthropic's workload identity federation accepts in place of a
+// stored key, and secrets from Secret Manager.
 package gcp
 
 import (

@@ -2,7 +2,7 @@
 
 sibot = **S**lack **I**ntelligence **Bot**: Slack bots that talk to Claude Managed Agents.
 
-One sibot runs any number of bots, in one process or as a bot service and an admin service; on Google Cloud the bot service runs on Cloud Run and the admin UI on your own machine. Each bot is its own Slack app, with its own Claude agent, environment and memory store, and is set up in the admin UI that sibot serves.
+One sibot runs any number of bots, in one process or as a bot service and an admin service. Each bot is its own Slack app, with its own Claude agent, environment and memory store, and is set up in the admin UI that sibot serves.
 
 Mention a bot to start a session in a thread; later mentions in that thread continue the same session (one session per thread). The bot answers only when mentioned, but it reads the thread, so a mention can refer to what others wrote there, and it reads the Slack messages a mention links to.
 
@@ -10,7 +10,7 @@ Mention a bot to start a session in a thread; later mentions in that thread cont
 
 ```
 cmd/sibot/              subcommands: run / bot / admin / keygen
-internal/admin/         the admin API and UI (HTTP: loopback only, or optionally behind IAP on Cloud Run)
+internal/admin/         the admin API and UI (HTTP: loopback only, or behind IAP on Cloud Run)
 internal/fleet/         runs every enabled bot in the database, each on its own Slack connection, following the store
 internal/manage/        creates, edits and deletes bots with their agent, environment and memory store
   prompts/              the default prompt and sibot's fixed part of every system prompt
@@ -30,10 +30,10 @@ internal/client/chat/   chat interface and types
 internal/client/repo/   code host interface (GitHub Apps, installation tokens)
   github/               implementation, net/http and a hand-signed JWT
   fake/
-internal/client/gcp/    Google Cloud: identity tokens for workload identity federation (from the metadata server, or
-                        from credentials impersonating a service account) and Secret Manager; the only place allowed
-                        to import Google's API clients, apart from the Firestore store's
-internal/iap/           verifies Identity-Aware Proxy's signed header, for the optional admin service on Cloud Run
+internal/client/gcp/    Google Cloud: the metadata server's identity token for workload identity federation, and
+                        Secret Manager; the only place allowed to import Google's API clients, apart from the
+                        Firestore store's
+internal/iap/           verifies Identity-Aware Proxy's signed header, for the admin service on Cloud Run
 internal/repos/         the GitHub App and the repositories each bot mounts; mints and renews their tokens
 web/                    the admin UI (React)
 deploy/                 OpenTofu for Google Cloud, and make deploy's script
@@ -70,21 +70,6 @@ The two talk only through the database. The admin service saves what should be (
 
 `sibot bot` takes the lease (below) before running any bot. While another process holds it, as the old revision does during a deploy, it waits and tries again every 5 seconds; if it loses the lease, it stops the bots and waits again. `sibot run` refuses to start instead.
 
-### The admin UI for the bots on Google Cloud
-
-With the bot service on Cloud Run (see [Deploying to Google Cloud](#deploying-to-google-cloud)), the way to create and edit its bots is the admin UI on your own machine, reading and writing the same Firestore:
-
-```sh
-make admin-cloud-login   # once: sign in as sibot-admin
-make admin-cloud         # admin UI on http://127.0.0.1:8486
-```
-
-`make admin-cloud` runs `sibot admin` with the settings in `deploy/admin.env` (git-ignored; `tofu output -raw admin_env` writes it): the Firestore database, the master key's secret version, the Slack transport and the admin's Anthropic federation rule. It listens on `ADMIN_CLOUD_ADDR` (default `127.0.0.1:8486`, so a local `sibot run` can keep 8484), loopback only as always. Settings in your environment for a local sibot (`SIBOT_MASTER_KEY_FILE`, `ANTHROPIC_API_KEY` and the like) are dropped, so nothing local mixes in.
-
-sibot acts as the `sibot-admin` service account for everything: Firestore, the master key in Secret Manager, and Claude, through workload identity federation under the admin's rule. Its credentials are Application Default Credentials that impersonate it, made by `make admin-cloud-login` (`gcloud auth application-default login --impersonate-service-account=<sibot-admin>`) in a gcloud config of their own (`ADMIN_CLOUD_GCLOUD_CONFIG`, default `~/.config/sibot/gcloud`), so your own ADC, which OpenTofu uses, stay as they are. Your account needs only `roles/iam.serviceAccountTokenCreator` on `sibot-admin` (`local_admins` in `terraform.tfvars`); no key is stored on the machine.
-
-The bot service follows the database, so a bot made or changed here is picked up there within seconds.
-
 ### The database
 
 `-db` / `SIBOT_DB` names where sibot keeps its state:
@@ -112,7 +97,7 @@ There is no login yet, so `-admin-addr` must be a loopback address (`127.0.0.1`,
 
 ### On Cloud Run: behind Identity-Aware Proxy
 
-On Cloud Run (`K_SERVICE` is set) `sibot bot` and `sibot admin` are two services, and each listens on `$PORT` on every interface; `-admin-addr` and `-slack-addr` don't apply, and `sibot run` refuses to start. The admin service is optional: `make admin-cloud` (above) does the same from your machine, without IAP.
+On Cloud Run (`K_SERVICE` is set) `sibot bot` and `sibot admin` are two services, and each listens on `$PORT` on every interface; `-admin-addr` and `-slack-addr` don't apply, and `sibot run` refuses to start.
 
 - The admin service is reached only through IAP, enabled on the Cloud Run service itself (no load balancer). Every request must carry IAP's signed JWT in `x-goog-iap-jwt-assertion`: sibot checks its ES256 signature against Google's keys (`https://www.gstatic.com/iap/verify/public_key-jwk`, cached and fetched again for an unknown key), its issuer (`https://cloud.google.com/iap`), its audience, set in `SIBOT_IAP_AUDIENCE` as `/projects/<project number>/locations/<region>/services/<service>`, and its times. The Host must be the service's `*.run.app` URL, and changes must still come as JSON from the same origin. The user's email from the JWT is passed to the handlers (`admin.UserFrom`), for roles and an audit log later, and named in error logs.
 - The bot service serves Slack's endpoint (`POST /slack/events`, with the http transport) and `GET /health`, nothing else: never the admin API.
@@ -187,16 +172,11 @@ sibot leaves finding them to the Anthropic SDK, which takes the first of:
 2. A profile named by `ANTHROPIC_PROFILE`.
 3. Workload identity federation (WIF): `ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID` and an identity token in `ANTHROPIC_IDENTITY_TOKEN_FILE` (or `ANTHROPIC_IDENTITY_TOKEN`), optionally `ANTHROPIC_SERVICE_ACCOUNT_ID` and `ANTHROPIC_WORKSPACE_ID` (needed when the rule covers more than one workspace).
 
-With a federation rule set and none of the others, sibot gets the identity token itself: a Google-signed ID token of a service account, with the audience `https://api.anthropic.com` (`SIBOT_ANTHROPIC_AUDIENCE` overrides it) and the `email` claim the rule matches.
-
-- On Cloud Run it asks the metadata server for the service's service account's token (`format=full`).
-- Elsewhere, as for `make admin-cloud`, it reads Application Default Credentials, which must impersonate a service account (`gcloud auth application-default login --impersonate-service-account=<email>`), and has the credentials they impersonate from (yours) call IAM Credentials' `generateIdToken` for that account with `includeEmail`. That takes `roles/iam.serviceAccountTokenCreator` on the account. Other ADC, such as your own account's, are refused with that command in the error.
-
-The SDK exchanges the token at `POST /v1/oauth/token` for a short-lived Claude API token and renews it before it expires, asking for a fresh identity token each time. No key is stored anywhere.
+On Cloud Run, with a federation rule set and none of the others, sibot gets the identity token itself: it asks the metadata server for a Google-signed ID token of the service's service account, with the audience `https://api.anthropic.com` (`SIBOT_ANTHROPIC_AUDIENCE` overrides it) and `format=full`, so the token carries the `email` claim the rule matches. The SDK exchanges it at `POST /v1/oauth/token` for a short-lived Claude API token and renews it before it expires, asking for a fresh identity token each time. No key is stored anywhere.
 
 An API key takes precedence over federation, so leave `ANTHROPIC_API_KEY` unset where federation should be used. (The SDK version sibot uses skips an empty one, but Anthropic's docs warn that a variable set to an empty string can occupy its slot; unset it rather than empty it.)
 
-The bot service and the admin each have their own federation rule, matching their own service account, so either can be revoked alone; their `ANTHROPIC_FEDERATION_RULE_ID`s differ and the rest is shared. The admin's rule matches `sibot-admin` whether the admin runs on Cloud Run or on your machine impersonating it. In the Claude Console, each rule needs the issuer `https://accounts.google.com`, the audience `https://api.anthropic.com`, the service's service account by both `sub` (its numeric unique ID) and `email` (never a subject prefix), and the scope `workspace:developer`; both rules target the same Anthropic service account in the bots' workspace. Whether every Managed Agents call sibot makes, memory stores included, works under that scope is still to be checked at the first deploy.
+Each Cloud Run service has its own federation rule, matching its own service account, so either can be revoked alone; the services' `ANTHROPIC_FEDERATION_RULE_ID`s differ and the rest is shared. In the Claude Console, each rule needs the issuer `https://accounts.google.com`, the audience `https://api.anthropic.com`, the service's service account by both `sub` (its numeric unique ID) and `email` (never a subject prefix), and the scope `workspace:developer`; both rules target the same Anthropic service account in the bots' workspace. Whether every Managed Agents call sibot makes, memory stores included, works under that scope is still to be checked at the first deploy.
 
 ## Master key
 
@@ -212,7 +192,7 @@ make keygen   # sibot keygen -o ~/.config/sibot/master.key: a new file, mode 060
 
 Pass it as a file with `SIBOT_MASTER_KEY_FILE` (systemd `LoadCredential`, Docker and Kubernetes secrets are files), or, where a file can't be mounted, the key itself in `SIBOT_MASTER_KEY`. `sibot keygen` without `-o` prints a key instead.
 
-Or keep it only in Secret Manager and name its version in `SIBOT_MASTER_KEY_SECRET` (`projects/<project>/secrets/<secret>/versions/latest`): sibot reads it at startup with Application Default Credentials and keeps it in memory, so the machine has no copy. `make admin-cloud` does this. Exactly one of the three may be set.
+Or keep it only in Secret Manager and name its version in `SIBOT_MASTER_KEY_SECRET` (`projects/<project>/secrets/<secret>/versions/latest`): sibot reads it at startup with Application Default Credentials and keeps it in memory, so the machine has no copy. Exactly one of the three may be set. (The Cloud Run services get the same secret as a mounted file, through `SIBOT_MASTER_KEY_FILE`.)
 
 ## How a bot behaves
 
@@ -271,13 +251,12 @@ The bot answers only mentions in channels, in a thread too, and doesn't answer D
 
 ## Deploying to Google Cloud
 
-The bots run on Cloud Run, and you manage them from the admin UI on your own machine:
+sibot runs on Cloud Run as two services from one image (`Dockerfile`: a static binary on distroless, as a non-root user):
 
-- **sibot-bot** (`sibot bot`), on Cloud Run from one image (`Dockerfile`: a static binary on distroless, as a non-root user): public, since Slack posts events to it; one instance with CPU always allocated; reads the master key from Secret Manager as a file.
-- **The admin UI** (`make admin-cloud`, see [The admin UI for the bots on Google Cloud](#the-admin-ui-for-the-bots-on-google-cloud)): `sibot admin` on your machine as the `sibot-admin` service account.
-- Optionally, **sibot-admin** (`sibot admin`) on Cloud Run as well: behind IAP on the service itself, billed per request and scaled to zero. In a project without an organization, IAP's first setup needs its OAuth client made by hand in the console.
+- **sibot-bot** (`sibot bot`): public, since Slack posts events to it; one instance with CPU always allocated; reads the master key from Secret Manager as a file.
+- **sibot-admin** (`sibot admin`): behind IAP on the service itself, billed per request and scaled to zero.
 
-State is in Firestore. `deploy/` describes the infrastructure in OpenTofu: the APIs, the image repository, the Firestore database with its TTL policy and indexes, the master key's secret (not its value), a service account each for the bot service and the admin with only Firestore and the master key, who may act as `sibot-admin` (`local_admins`), both Cloud Run services, IAP access, and what `make deploy` needs (a build service account, a bucket for the uploaded source, and the deployers' rights). `.github/workflows/ci.yml` only tests: every pull request and push to `main` (the Firestore tests against the emulator). GitHub has no access to the project; deploys are run by hand with `make deploy`. OpenTofu leaves the services' image to it.
+State is in Firestore. `deploy/` describes the infrastructure in OpenTofu: the APIs, the image repository, the Firestore database with its TTL policy and indexes, the master key's secret (not its value), a service account per service with only Firestore and the master key, both services, IAP access, and what `make deploy` needs (a build service account, a bucket for the uploaded source, and the deployers' rights). `.github/workflows/ci.yml` only tests: every pull request and push to `main` (the Firestore tests against the emulator). GitHub has no access to the project; deploys are run by hand with `make deploy`. OpenTofu leaves the services' image to it.
 
 What has to be done by hand, once:
 
@@ -291,39 +270,27 @@ What has to be done by hand, once:
    ```
 
    `make tofu-init` passes the bucket's name to `tofu init` from `TF_STATE_BUCKET` (`-backend-config=bucket=<name>`), or else from a git-ignored `deploy/backend.hcl` (`bucket = "<name>"`); no project's name is committed. The state can hold sensitive values, so give access to the bucket only to the people who run `tofu`; not to the services' or the build's service accounts.
-3. **What the admin UI needs, the secret, then the rest.** The services mount the master key, so it must have a value before they are made:
+3. **The secret, then the rest.** The services mount the master key, so it must have a value before they are made:
 
    ```sh
-   cp deploy/terraform.tfvars.example deploy/terraform.tfvars   # project_id, region, local_admins, deployers
+   cp deploy/terraform.tfvars.example deploy/terraform.tfvars   # project_id, region, admin_members, deployers
    make tofu-init TF_STATE_BUCKET=<project>-tofu-state
-   make tofu-apply-local
+   make tofu-apply TOFU_ARGS=-target=google_secret_manager_secret.master_key
    go run ./cmd/sibot keygen | gcloud secrets versions add sibot-master-key --data-file=- --project <project>
    make tofu-apply
    ```
 
-   `make tofu-apply-local` applies only what `make admin-cloud` needs, none of it billed by the hour: the APIs, the Firestore database with its TTL policy and indexes, the master key's secret, the two service accounts, their Firestore and secret access, and `local_admins`' Token Creator on `sibot-admin` (`LOCAL_ADMIN_TARGETS` in the `Makefile` lists the resources; OpenTofu adds what they depend on). `make tofu-apply` then makes the rest: the image repository, the build's account and bucket, and both Cloud Run services with IAP. The bot service bills from the moment it exists, even before the first `make deploy` replaces its placeholder image, so leave this for when you're ready to run the bots. The admin service is made too, but it is scaled to zero and only reachable as one of `admin_members`; leave that empty to use only `make admin-cloud`.
-
-   `make tofu-plan` and `make tofu-apply` run `tofu plan` and `tofu apply` in `deploy/`, with `TOFU_ARGS` added; `tofu apply` shows the plan and asks before changing anything. The key goes from `keygen` straight into Secret Manager; keep no other copy you don't need.
-4. **Anthropic workload identity federation.** One federation rule each for the bot service and the admin, so each can be revoked alone. `tofu output anthropic_federation_subjects` lists both service accounts, each by `email` and `sub` (its numeric unique ID).
+   `make tofu-plan` and `make tofu-apply` run `tofu plan` and `tofu apply` in `deploy/`, with `TOFU_ARGS` added; `tofu apply` shows the plan and asks before changing anything. The key goes from `keygen` straight into Secret Manager; keep no other copy you don't need. The services start with a placeholder image until the first `make deploy`. In a project without an organization, the first IAP setup may need the console (Security → Identity-Aware Proxy), since its OAuth client can't be made programmatically.
+4. **Anthropic workload identity federation.** One federation rule per service, so each service can be revoked alone. `tofu output anthropic_federation_subjects` lists both services' service accounts, each by `email` and `sub` (its numeric unique ID).
    1. **The bot's rule.** In the Claude Console, Workload identity → Connect workload → Google Cloud. The wizard makes the issuer (`https://accounts.google.com`), an Anthropic service account and a rule. Give the rule the audience `https://api.anthropic.com`, match the bot service's account by both `sub` and `email`, and target an Anthropic service account in the bots' workspace with the scope `workspace:developer`.
-   2. **The admin's rule.** The same, for `sibot-admin`, which both `make admin-cloud` and the optional admin service run as: reuse the Google issuer and the Anthropic service account from the bot's rule rather than making new ones. Anthropic's docs don't spell out the Console path for adding a rule to an existing issuer; if the Console doesn't offer one, make it with the API, `POST /v1/organizations/federation_rules`, which needs an OAuth token with the `org:admin` scope (for example from `ant auth login --scope org:admin`); see [Workload identity federation](https://platform.claude.com/docs/en/manage-claude/workload-identity-federation).
-   3. Put the rules' IDs (`bot_rule_id`, `admin_rule_id`), the organization ID and the workspace ID in `anthropic` in `terraform.tfvars` and `make tofu-apply` (or `make tofu-apply-local`) again. A service whose rule ID is left out gets no federation settings, and `admin_env` none for the admin.
+   2. **The admin service's rule.** The same, for the admin service's account: reuse the Google issuer and the Anthropic service account from the bot's rule rather than making new ones. Anthropic's docs don't spell out the Console path for adding a rule to an existing issuer; if the Console doesn't offer one, make it with the API, `POST /v1/organizations/federation_rules`, which needs an OAuth token with the `org:admin` scope (for example from `ant auth login --scope org:admin`); see [Workload identity federation](https://platform.claude.com/docs/en/manage-claude/workload-identity-federation).
+   3. Put the rules' IDs (`bot_rule_id`, `admin_rule_id`), the organization ID and the workspace ID in `anthropic` in `terraform.tfvars` and `make tofu-apply` again. A service whose rule ID is left out gets no federation settings, so the bot's rule alone is enough to start.
 
    See [Claude API credentials](#claude-api-credentials) and [Anthropic's guide for Google Cloud](https://platform.claude.com/docs/en/build-with-claude/wif-providers/gcp).
-5. **The admin UI on your machine.** Write `deploy/admin.env` from the state, add the bot service's URL once it exists (new bots' manifests point Slack at it), sign in as `sibot-admin` and start it:
+5. **Deploy**, as below.
+6. **Slack.** Open the admin UI (`tofu output admin_url`) as one of `admin_members`. New bots' manifests point Slack at `<bot_url>/slack/events` already. An app made for Socket Mode needs moving by hand: under Socket Mode, turn it off; under Event Subscriptions, set the Request URL to `<bot_url>/slack/events` (Slack checks it at once); then paste the app's Signing Secret (Basic Information → App Credentials) with its bot token on the bot's Slack app tab.
 
-   ```sh
-   tofu -chdir=deploy output -raw admin_env > deploy/admin.env
-   echo "SIBOT_PUBLIC_URL=$(tofu -chdir=deploy output -raw bot_url)" >> deploy/admin.env   # after make tofu-apply
-   make admin-cloud-login
-   make admin-cloud
-   ```
-
-   Make `admin.env` again after changing `anthropic` in `terraform.tfvars`. Without `SIBOT_PUBLIC_URL`, the admin UI warns that the manifest names no request URL.
-6. **Deploy**, as below.
-7. **Slack.** Make the bots in the admin UI (`make admin-cloud`, or the optional admin service at `tofu output admin_url` as one of `admin_members`). New bots' manifests point Slack at `<bot_url>/slack/events` already. An app made for Socket Mode needs moving by hand: under Socket Mode, turn it off; under Event Subscriptions, set the Request URL to `<bot_url>/slack/events` (Slack checks it at once); then paste the app's Signing Secret (Basic Information → App Credentials) with its bot token on the bot's Slack app tab.
-
-Bots made with a local `sibot run` stay in its SQLite file: there is no copy to Firestore, so make them again with `make admin-cloud` (each with its own Slack app, or move the app as in step 7).
+Bots made with a local `sibot run` stay in its SQLite file: there is no copy to Firestore, so make them again in the deployed admin UI (each with its own Slack app, or move the app as in step 6).
 
 ### `make deploy`
 

@@ -62,13 +62,10 @@ environment:
                          ANTHROPIC_FEDERATION_RULE_ID, ANTHROPIC_ORGANIZATION_ID,
                          ANTHROPIC_IDENTITY_TOKEN_FILE (or _TOKEN), and
                          optionally ANTHROPIC_SERVICE_ACCOUNT_ID and
-                         ANTHROPIC_WORKSPACE_ID. When no token is given, sibot
-                         gets a Google identity token (audience
-                         https://api.anthropic.com, or SIBOT_ANTHROPIC_AUDIENCE):
-                         on Cloud Run from the metadata server, elsewhere from
-                         Application Default Credentials that impersonate a
-                         service account (gcloud auth application-default login
-                         --impersonate-service-account=<email>)
+                         ANTHROPIC_WORKSPACE_ID. On Cloud Run the identity token
+                         comes from the metadata server when no token is given
+                         (audience https://api.anthropic.com, or
+                         SIBOT_ANTHROPIC_AUDIENCE)
   K_SERVICE, PORT        set by Cloud Run: a service then listens on $PORT on
                          every interface; -admin-addr and -slack-addr don't
                          apply
@@ -303,13 +300,11 @@ func serveCmd(ctx context.Context, cmd string, args []string, getenv func(string
 const anthropicAudience = "https://api.anthropic.com"
 
 // claudeConfig leaves the Claude API's credentials to the SDK (an API key,
-// a profile, or federation with an identity token file), except with a
-// federation rule and no other credential: then the identity token comes
-// from the metadata server on Cloud Run, and elsewhere (make admin-cloud)
-// from Application Default Credentials that impersonate a service account,
-// fresh for each exchange.
+// a profile, or federation with an identity token file), except on Cloud
+// Run with a federation rule and no other credential: there the identity
+// token comes from the metadata server, fresh for each exchange.
 func claudeConfig(getenv func(string) string) (claude.Config, error) {
-	if getenv("ANTHROPIC_FEDERATION_RULE_ID") == "" ||
+	if getenv("K_SERVICE") == "" || getenv("ANTHROPIC_FEDERATION_RULE_ID") == "" ||
 		getenv("ANTHROPIC_API_KEY") != "" || getenv("ANTHROPIC_AUTH_TOKEN") != "" || getenv("ANTHROPIC_PROFILE") != "" ||
 		getenv("ANTHROPIC_IDENTITY_TOKEN_FILE") != "" || getenv("ANTHROPIC_IDENTITY_TOKEN") != "" {
 		return claude.Config{}, nil
@@ -317,14 +312,10 @@ func claudeConfig(getenv func(string) string) (claude.Config, error) {
 	if getenv("ANTHROPIC_ORGANIZATION_ID") == "" {
 		return claude.Config{}, errors.New("ANTHROPIC_FEDERATION_RULE_ID is set but ANTHROPIC_ORGANIZATION_ID isn't")
 	}
-	audience := or(getenv("SIBOT_ANTHROPIC_AUDIENCE"), anthropicAudience)
-	identityToken := gcp.ImpersonatedADC{}.IdentityToken
-	if getenv("K_SERVICE") != "" {
-		identityToken = gcp.Metadata{Host: getenv("GCE_METADATA_HOST")}.IdentityToken
-	}
+	md := gcp.Metadata{Host: getenv("GCE_METADATA_HOST")}
 	return claude.Config{Federation: &claude.Federation{
 		IdentityToken: func(ctx context.Context) (string, error) {
-			return identityToken(ctx, audience)
+			return md.IdentityToken(ctx, or(getenv("SIBOT_ANTHROPIC_AUDIENCE"), anthropicAudience))
 		},
 		RuleID:           getenv("ANTHROPIC_FEDERATION_RULE_ID"),
 		OrganizationID:   getenv("ANTHROPIC_ORGANIZATION_ID"),

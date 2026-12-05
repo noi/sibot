@@ -17,7 +17,9 @@ internal/manage/        creates, edits and deletes bots with their agent, enviro
 internal/bot/           thread mode: mention → session → streamed reply; idle archive
 internal/store/         what sibot keeps (bots, sealed tokens, thread ⇄ session, seen event IDs), as interfaces
   sqlite/               SQLite implementation, for one machine and for tests
+  firestore/            Cloud Firestore implementation, for Cloud Run; the only place allowed to import its client
   storetest/            conformance suite every implementation must pass
+  backend/              opens the one SIBOT_DB names
 internal/secret/        seals the credentials kept in the database with the master key
 internal/client/agent/  Managed Agents interface and types (no SDK import)
   claude/               implementation; the only place allowed to import anthropic-sdk-go
@@ -43,9 +45,30 @@ export ANTHROPIC_API_KEY=sk-ant-... SIBOT_MASTER_KEY_FILE=~/.config/sibot/master
 go run ./cmd/sibot run          # admin UI on http://127.0.0.1:8484
 ```
 
-`sibot run` runs every enabled bot and serves the admin API. It takes `-db path` (or `SIBOT_DB`, default `sibot.db`) and `-admin-addr` (or `SIBOT_ADMIN_ADDR`, default `127.0.0.1:8484`). It stops on SIGINT or SIGTERM, after telling the threads with an unfinished turn that the answer was cut off.
+`sibot run` runs every enabled bot and serves the admin API. It takes `-db url` (or `SIBOT_DB`, default `sibot.db`; see [The database](#the-database)) and `-admin-addr` (or `SIBOT_ADMIN_ADDR`, default `127.0.0.1:8484`). It stops on SIGINT or SIGTERM, after telling the threads with an unfinished turn that the answer was cut off.
 
-Only one sibot may run on a database: Socket Mode spreads an app's events over its connections, so two processes would each answer a random share of the messages. A second `sibot run` on the same database stops with an error.
+Only one sibot may run the bots on a database: Socket Mode spreads an app's events over its connections, so two processes would each answer a random share of the messages. A second `sibot run` on the same database stops with an error.
+
+### The database
+
+`-db` / `SIBOT_DB` names where sibot keeps its state:
+
+| | |
+| --- | --- |
+| `sibot.db`, `/data/sibot.db`, `sqlite:///data/sibot.db` | a SQLite file, created if missing: for one machine, and for tests |
+| `firestore://<project>`, `firestore://<project>/<database>` | Cloud Firestore in native mode (the `(default)` database unless named), with Application Default Credentials: for running on Cloud Run |
+
+Both keep the same rules (`internal/store`, checked by the conformance suite in `internal/store/storetest`): a bot name is unique among the bots that aren't deleted, a Slack app belongs to one bot, and so on. In Firestore these are documents keyed by the unique value (`botNames`, `slackApps`), written in the same transaction as the bot.
+
+The one process that runs the bots holds a lease. SQLite's is a lock on `<file>.lock`, which the kernel drops when the process exits. Firestore's is the `leases/bots` document, renewed every 10 seconds and taken over 30 seconds after its holder stops renewing it (a killed instance).
+
+Firestore needs these composite indexes (deploy/ creates them), and a TTL policy on `seenEvents.expireAt` so remembered Slack event IDs are deleted after 48 hours:
+
+| Collection | Fields |
+| --- | --- |
+| `threads` | `botId` ↑, `active` ↑, `lastActiveAt` ↑ |
+| `threads` | `botId` ↑, `lastActiveAt` ↓ |
+| `seenEvents` | `botId` ↑, `seenAt` ↑ |
 
 ### The admin UI is loopback only
 
@@ -173,6 +196,21 @@ The bot answers only mentions in channels, in a thread too, and doesn't answer D
 go test ./...
 golangci-lint run
 (cd web && npm run typecheck && npm run lint && npm run build)
+```
+
+The Firestore store's tests (the conformance suite, and the lease and TTL tests of its own) run against the Firestore emulator, and are skipped unless `FIRESTORE_EMULATOR_HOST` is set. The emulator needs Java 21 or newer; either of these starts it:
+
+```sh
+gcloud emulators firestore start --host-port=127.0.0.1:8681
+# or, without gcloud: download the emulator once, then run it
+npx firebase-tools setup:emulators:firestore
+java -jar ~/.cache/firebase/emulators/cloud-firestore-emulator-v*.jar --host 127.0.0.1 --port 8681
+```
+
+then:
+
+```sh
+FIRESTORE_EMULATOR_HOST=127.0.0.1:8681 go test ./internal/store/...
 ```
 
 For UI work, run `sibot run` and `npm run dev` in `web/`; Vite proxies `/api` to it.

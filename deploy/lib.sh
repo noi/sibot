@@ -1,4 +1,4 @@
-# Shared by setup.sh, deploy.sh, teardown.sh and sync-image.sh, which source
+# Shared by setup.sh, deploy.sh, teardown.sh and tofu.sh, which source
 # it from the repository's root with prog set. Written for bash 3.2 (macOS).
 
 GO=${GO:-go}
@@ -56,8 +56,18 @@ open_url() {
 	fi
 }
 
+# tf runs tofu in deploy/, billing its API calls to the sibot project. With a
+# user's Application Default Credentials they would otherwise go to the ADC
+# file's quota project, which may be another project, or a deleted one (tofu
+# init then fails with "The requested project was not found").
 tf() {
-	"$TOFU" -chdir=deploy "$@"
+	local project
+	project=$(sed -n 's/^project_id *= *"\([^"]*\)".*/\1/p' deploy/terraform.tfvars 2> /dev/null | head -n 1)
+	if [ -n "$project" ]; then
+		GOOGLE_CLOUD_QUOTA_PROJECT=$project "$TOFU" -chdir=deploy "$@"
+	else
+		"$TOFU" -chdir=deploy "$@"
+	fi
 }
 
 # tool runs deploy/tool, built once per run.

@@ -100,22 +100,22 @@ check: web lint test ## What CI runs, apart from test-firestore
 
 ##@ Infrastructure, advanced (make setup and make deploy run these steps themselves)
 
+# deploy/tofu.sh bills tofu's API calls to the sibot project, not to the
+# quota project of your Application Default Credentials.
 tofu-init: ## tofu init with the state bucket from TF_STATE_BUCKET or deploy/backend.hcl
 	@if [ -n "$(TF_STATE_BUCKET)" ]; then \
-		set -x; cd deploy && $(TOFU) init -backend-config="bucket=$(TF_STATE_BUCKET)"; \
+		set -x; GO=$(GO) TOFU=$(TOFU) deploy/tofu.sh init -backend-config="bucket=$(TF_STATE_BUCKET)"; \
 	elif [ -f deploy/backend.hcl ]; then \
-		set -x; cd deploy && $(TOFU) init -backend-config=backend.hcl; \
+		set -x; GO=$(GO) TOFU=$(TOFU) deploy/tofu.sh init -backend-config=backend.hcl; \
 	else \
 		echo "tofu-init: set TF_STATE_BUCKET, or write bucket = \"<name>\" to deploy/backend.hcl" >&2; exit 1; \
 	fi
 
 tofu-plan: ## tofu plan, keeping the deployed image (deploy/image.auto.tfvars)
-	GO=$(GO) TOFU=$(TOFU) deploy/sync-image.sh
-	cd deploy && $(TOFU) plan $(TOFU_ARGS)
+	GO=$(GO) TOFU=$(TOFU) deploy/tofu.sh plan $(TOFU_ARGS)
 
 tofu-apply: ## tofu apply, keeping the deployed image: shows the plan and asks before applying
-	GO=$(GO) TOFU=$(TOFU) deploy/sync-image.sh
-	cd deploy && $(TOFU) apply $(TOFU_ARGS)
+	GO=$(GO) TOFU=$(TOFU) deploy/tofu.sh apply $(TOFU_ARGS)
 
 logs: ## Recent Cloud Run logs of both services (LOG_LIMIT entries each)
 	@[ -f deploy/deploy.env ] || { echo "logs: deploy/deploy.env is missing; see README.md" >&2; exit 1; }

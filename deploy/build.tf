@@ -64,7 +64,8 @@ locals {
 
 # What tofu reads to plan the services, beyond the services and the service
 # accounts: the project, the enabled APIs, and the master key's secret and
-# its IAM (never its value).
+# its IAM (never its value). Its calls are billed to the project
+# (serviceusage.services.use), since deploy/lib.sh sets the quota project.
 resource "google_project_iam_custom_role" "deploy_reader" {
   role_id     = "sibotDeployReader"
   title       = "sibot deploy reader"
@@ -75,6 +76,7 @@ resource "google_project_iam_custom_role" "deploy_reader" {
     "secretmanager.secrets.getIamPolicy",
     "serviceusage.services.get",
     "serviceusage.services.list",
+    "serviceusage.services.use",
   ]
 
   depends_on = [google_project_service.apis]

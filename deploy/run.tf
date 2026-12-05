@@ -3,19 +3,24 @@ locals {
 
   # The same image and settings for both services; each runs its own
   # subcommand.
-  common_env = merge(
-    {
-      SIBOT_DB              = local.db
-      SIBOT_SLACK_TRANSPORT = "http"
-      SIBOT_MASTER_KEY_FILE = "/secrets/master-key/key"
-    },
-    var.anthropic.rule_id == "" ? {} : {
-      ANTHROPIC_FEDERATION_RULE_ID = var.anthropic.rule_id
-      ANTHROPIC_ORGANIZATION_ID    = var.anthropic.organization_id
-    },
-    var.anthropic.workspace_id == "" ? {} : { ANTHROPIC_WORKSPACE_ID = var.anthropic.workspace_id },
-    var.anthropic.service_account_id == "" ? {} : { ANTHROPIC_SERVICE_ACCOUNT_ID = var.anthropic.service_account_id },
-  )
+  common_env = {
+    SIBOT_DB              = local.db
+    SIBOT_SLACK_TRANSPORT = "http"
+    SIBOT_MASTER_KEY_FILE = "/secrets/master-key/key"
+  }
+
+  # Each service exchanges its own identity token under its own federation
+  # rule, so either rule can be revoked alone.
+  anthropic_env = { for svc, rule_id in { bot = var.anthropic.bot_rule_id, admin = var.anthropic.admin_rule_id } :
+    svc => rule_id == "" ? {} : merge(
+      {
+        ANTHROPIC_FEDERATION_RULE_ID = rule_id
+        ANTHROPIC_ORGANIZATION_ID    = var.anthropic.organization_id
+      },
+      var.anthropic.workspace_id == "" ? {} : { ANTHROPIC_WORKSPACE_ID = var.anthropic.workspace_id },
+      var.anthropic.service_account_id == "" ? {} : { ANTHROPIC_SERVICE_ACCOUNT_ID = var.anthropic.service_account_id },
+    )
+  }
 
   admin_service = "sibot-admin"
 }
@@ -58,7 +63,7 @@ resource "google_cloud_run_v2_service" "bot" {
       }
 
       dynamic "env" {
-        for_each = local.common_env
+        for_each = merge(local.common_env, local.anthropic_env.bot)
         content {
           name  = env.key
           value = env.value
@@ -138,7 +143,7 @@ resource "google_cloud_run_v2_service" "admin" {
       }
 
       dynamic "env" {
-        for_each = merge(local.common_env, {
+        for_each = merge(local.common_env, local.anthropic_env.admin, {
           SIBOT_PUBLIC_URL   = google_cloud_run_v2_service.bot.uri
           SIBOT_IAP_AUDIENCE = "/projects/${data.google_project.this.number}/locations/${var.region}/services/${local.admin_service}"
         })

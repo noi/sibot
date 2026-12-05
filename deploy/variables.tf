@@ -34,12 +34,18 @@ variable "firestore_database" {
 }
 
 variable "anthropic" {
-  description = "Workload identity federation with Anthropic, from the Claude Console's federation rule. Leave rule_id empty until the rule exists (it needs the service accounts' IDs from this module's outputs)."
+  description = "Workload identity federation with Anthropic: one Claude Console federation rule per service, both targeting the same Anthropic service account. Leave a service's rule ID empty until its rule exists (it needs the service accounts' IDs from this module's outputs); that service then gets no federation settings."
   type = object({
-    rule_id            = optional(string, "")
+    bot_rule_id        = optional(string, "")
+    admin_rule_id      = optional(string, "")
     organization_id    = optional(string, "")
     workspace_id       = optional(string, "")
     service_account_id = optional(string, "")
   })
   default = {}
+
+  validation {
+    condition     = (var.anthropic.bot_rule_id == "" && var.anthropic.admin_rule_id == "") || var.anthropic.organization_id != ""
+    error_message = "anthropic.organization_id is needed once a rule ID is set."
+  }
 }

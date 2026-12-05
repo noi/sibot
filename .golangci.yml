@@ -34,3 +34,17 @@ linters:
           deny:
             - pkg: cloud.google.com/go/firestore
               desc: go through internal/store
+        # Google Cloud's API clients and credentials stay in internal/client/gcp
+        # (the Firestore store passes its client options).
+        no-gcp-clients-outside-gcp:
+          files:
+            - "$all"
+            - "!**/internal/client/gcp/**"
+            - "!**/internal/store/firestore/**"
+          deny:
+            - pkg: google.golang.org/api
+              desc: go through internal/client/gcp
+            - pkg: cloud.google.com/go/auth
+              desc: go through internal/client/gcp
+            - pkg: golang.org/x/oauth2
+              desc: go through internal/client/gcp

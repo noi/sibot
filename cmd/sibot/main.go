@@ -74,8 +74,12 @@ environment:
                          services/<service>
   SIBOT_GITHUB_API_URL   GitHub's API (default https://api.github.com; for
                          GitHub Enterprise Server, https://host/api/v3)
-  SIBOT_MASTER_KEY_FILE  required (or SIBOT_MASTER_KEY): the key that seals
-                         the Slack tokens in the database; see keygen
+  SIBOT_MASTER_KEY_FILE  required, or SIBOT_MASTER_KEY, or
+                         SIBOT_MASTER_KEY_SECRET (exactly one): the key that
+                         seals the Slack tokens in the database; see keygen.
+                         SIBOT_MASTER_KEY_SECRET names a Secret Manager secret
+                         version (projects/<project>/secrets/<secret>/versions/
+                         latest), read with Application Default Credentials
   SIBOT_SLACK_TRANSPORT  how bots get Slack's events: socket (Socket Mode,
                          the default) or http (the Events API, which needs a
                          public HTTPS URL)
@@ -216,7 +220,7 @@ func serveCmd(ctx context.Context, cmd string, args []string, getenv func(string
 	if err != nil {
 		return err
 	}
-	key, err := secret.Load(getenv)
+	key, err := secret.Load(ctx, getenv, gcp.SecretManager{}.AccessSecretVersion)
 	if err != nil {
 		return err
 	}

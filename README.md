@@ -30,7 +30,9 @@ internal/client/chat/   chat interface and types
 internal/client/repo/   code host interface (GitHub Apps, installation tokens)
   github/               implementation, net/http and a hand-signed JWT
   fake/
-internal/client/gcp/    Google Cloud's metadata server: the identity token for workload identity federation
+internal/client/gcp/    Google Cloud: the metadata server's identity token for workload identity federation, and
+                        Secret Manager; the only place allowed to import Google's API clients, apart from the
+                        Firestore store's
 internal/iap/           verifies Identity-Aware Proxy's signed header, for the admin service on Cloud Run
 internal/repos/         the GitHub App and the repositories each bot mounts; mints and renews their tokens
 web/                    the admin UI (React)
@@ -188,7 +190,9 @@ make keygen   # sibot keygen -o ~/.config/sibot/master.key: a new file, mode 060
 
 `make keygen SIBOT_MASTER_KEY_FILE=<path>` writes it elsewhere.
 
-Pass it as a file with `SIBOT_MASTER_KEY_FILE` (systemd `LoadCredential`, Docker and Kubernetes secrets are files), or, where a file can't be mounted, the key itself in `SIBOT_MASTER_KEY`. Setting both is an error. `sibot keygen` without `-o` prints a key instead.
+Pass it as a file with `SIBOT_MASTER_KEY_FILE` (systemd `LoadCredential`, Docker and Kubernetes secrets are files), or, where a file can't be mounted, the key itself in `SIBOT_MASTER_KEY`. `sibot keygen` without `-o` prints a key instead.
+
+Or keep it only in Secret Manager and name its version in `SIBOT_MASTER_KEY_SECRET` (`projects/<project>/secrets/<secret>/versions/latest`): sibot reads it at startup with Application Default Credentials and keeps it in memory, so the machine has no copy. Exactly one of the three may be set. (The Cloud Run services get the same secret as a mounted file, through `SIBOT_MASTER_KEY_FILE`.)
 
 ## How a bot behaves
 

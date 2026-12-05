@@ -2,9 +2,11 @@ package secret
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -75,30 +77,53 @@ func TestParse(t *testing.T) {
 }
 
 func TestLoad(t *testing.T) {
+	ctx := context.Background()
 	text := Generate()
 	path := filepath.Join(t.TempDir(), "master.key")
 	if err := os.WriteFile(path, []byte(text+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	const version = "projects/p/secrets/sibot-master-key/versions/latest"
+	var asked []string
+	access := func(_ context.Context, name string) ([]byte, error) {
+		asked = append(asked, name)
+		if name != version {
+			return nil, errors.New("not found")
+		}
+		return []byte(text + "\n"), nil
+	}
 	want, _ := Parse(text)
 	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
 
 	for name, vars := range map[string]map[string]string{
-		"file":   {EnvKeyFile: path},
-		"inline": {EnvKey: text},
+		"file":           {EnvKeyFile: path},
+		"inline":         {EnvKey: text},
+		"Secret Manager": {EnvKeySecret: version},
 	} {
-		k, err := Load(env(vars))
+		k, err := Load(ctx, env(vars), access)
 		if err != nil || k.ID() != want.ID() {
 			t.Errorf("%s: Load = %v, %v", name, k, err)
 		}
 	}
-	if _, err := Load(env(nil)); !errors.Is(err, ErrNoKey) {
+	if len(asked) != 1 {
+		t.Errorf("Secret Manager asked for %v, want only the Secret Manager case", asked)
+	}
+	if _, err := Load(ctx, env(nil), access); !errors.Is(err, ErrNoKey) {
 		t.Errorf("unset: err = %v, want ErrNoKey", err)
 	}
-	if _, err := Load(env(map[string]string{EnvKeyFile: path, EnvKey: text})); err == nil {
-		t.Error("both set: no error")
+	for _, both := range []map[string]string{
+		{EnvKeyFile: path, EnvKey: text},
+		{EnvKeyFile: path, EnvKeySecret: version},
+		{EnvKey: text, EnvKeySecret: version},
+	} {
+		if _, err := Load(ctx, env(both), access); err == nil || !strings.Contains(err.Error(), "set only one") {
+			t.Errorf("%v: err = %v", both, err)
+		}
 	}
-	if _, err := Load(env(map[string]string{EnvKeyFile: path + ".missing"})); err == nil {
+	if _, err := Load(ctx, env(map[string]string{EnvKeyFile: path + ".missing"}), access); err == nil {
 		t.Error("missing file: no error")
+	}
+	if _, err := Load(ctx, env(map[string]string{EnvKeySecret: "projects/p/secrets/other/versions/1"}), access); err == nil || !strings.Contains(err.Error(), "Secret Manager") {
+		t.Errorf("missing secret: err = %v", err)
 	}
 }

@@ -5,11 +5,13 @@
 // The master key is never generated implicitly: on a host whose disk doesn't
 // survive a restart, a key made at startup would silently replace the old one
 // and leave every stored credential unreadable. Generate one with Generate
-// (`sibot keygen`) and hand it to sibot through the environment.
+// (`sibot keygen`) and hand it to sibot through the environment, or keep it
+// in Secret Manager and name it there.
 package secret
 
 import (
 	"bytes"
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hkdf"
@@ -30,6 +32,10 @@ const (
 	EnvKeyFile = "SIBOT_MASTER_KEY_FILE"
 	// EnvKey holds the key itself, for hosts that can't mount a file.
 	EnvKey = "SIBOT_MASTER_KEY"
+	// EnvKeySecret names a Secret Manager secret version holding the key
+	// (projects/<project>/secrets/<secret>/versions/latest), read at
+	// startup, so a machine needs no copy of it.
+	EnvKeySecret = "SIBOT_MASTER_KEY_SECRET"
 )
 
 const (
@@ -41,7 +47,7 @@ const (
 )
 
 var (
-	ErrNoKey = fmt.Errorf("secret: no master key: run `sibot keygen` and set %s (or %s)", EnvKeyFile, EnvKey)
+	ErrNoKey = fmt.Errorf("secret: no master key: run `sibot keygen` and set %s (or %s), or name a Secret Manager secret version in %s", EnvKeyFile, EnvKey, EnvKeySecret)
 	// ErrWrongKey means the value was sealed with another master key.
 	ErrWrongKey = errors.New("secret: sealed with a different master key")
 	// ErrCorrupt means the value isn't one Seal produced, or it was
@@ -94,23 +100,37 @@ func Parse(text string) (*Key, error) {
 	return k, nil
 }
 
-// Load reads the key from the file named by EnvKeyFile, or from EnvKey.
-// Setting both is an error, so it is never unclear which key is in use.
-func Load(getenv func(string) string) (*Key, error) {
-	path, inline := getenv(EnvKeyFile), getenv(EnvKey)
+// Load reads the key from the file named by EnvKeyFile, from EnvKey, or
+// from the secret version named by EnvKeySecret with accessSecret. Exactly
+// one may be set, so it is never unclear which key is in use.
+func Load(ctx context.Context, getenv func(string) string, accessSecret func(ctx context.Context, name string) ([]byte, error)) (*Key, error) {
+	var set []string
+	for _, v := range []string{EnvKeyFile, EnvKey, EnvKeySecret} {
+		if getenv(v) != "" {
+			set = append(set, v)
+		}
+	}
 	switch {
-	case path != "" && inline != "":
-		return nil, fmt.Errorf("secret: both %s and %s are set; set only one", EnvKeyFile, EnvKey)
-	case path != "":
-		raw, err := os.ReadFile(path)
+	case len(set) > 1:
+		return nil, fmt.Errorf("secret: %s are set; set only one", strings.Join(set, " and "))
+	case len(set) == 0:
+		return nil, ErrNoKey
+	}
+	switch set[0] {
+	case EnvKeyFile:
+		raw, err := os.ReadFile(getenv(EnvKeyFile))
 		if err != nil {
 			return nil, fmt.Errorf("secret: read master key: %w", err)
 		}
 		return Parse(string(raw))
-	case inline != "":
-		return Parse(inline)
+	case EnvKey:
+		return Parse(getenv(EnvKey))
 	default:
-		return nil, ErrNoKey
+		raw, err := accessSecret(ctx, getenv(EnvKeySecret))
+		if err != nil {
+			return nil, fmt.Errorf("secret: read master key from Secret Manager: %w", err)
+		}
+		return Parse(string(raw))
 	}
 }
 

@@ -10,7 +10,7 @@ variable "region" {
 }
 
 variable "github_repository" {
-  description = "owner/name of the GitHub repository whose main branch may deploy."
+  description = "owner/name of the GitHub repository whose v* tags may deploy."
   type        = string
   default     = "noi/sibot"
 }

@@ -1,5 +1,6 @@
 # GitHub Actions authenticates with workload identity federation, without
-# keys, and only from the main branch of the repository.
+# keys, and only from this repository's CI workflow running for a v* tag.
+# Tags can point anywhere; the workflow checks that the commit is on main.
 resource "google_iam_workload_identity_pool" "github" {
   workload_identity_pool_id = "github"
   display_name              = "GitHub Actions"
@@ -16,7 +17,11 @@ resource "google_iam_workload_identity_pool_provider" "github" {
     "attribute.repository" = "assertion.repository"
     "attribute.ref"        = "assertion.ref"
   }
-  attribute_condition = "assertion.repository == '${var.github_repository}' && assertion.ref == 'refs/heads/main'"
+  attribute_condition = join(" && ", [
+    "assertion.repository == '${var.github_repository}'",
+    "assertion.ref.startsWith('refs/tags/v')",
+    "assertion.workflow_ref == '${var.github_repository}/.github/workflows/ci.yml@' + assertion.ref",
+  ])
 
   oidc {
     issuer_uri = "https://token.actions.githubusercontent.com"

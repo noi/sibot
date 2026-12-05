@@ -246,7 +246,7 @@ sibot runs on Cloud Run as two services from one image (`Dockerfile`: a static b
 - **sibot-bot** (`sibot bot`): public, since Slack posts events to it; one instance with CPU always allocated; reads the master key from Secret Manager as a file.
 - **sibot-admin** (`sibot admin`): behind IAP on the service itself, billed per request and scaled to zero.
 
-State is in Firestore. `deploy/` describes the infrastructure in OpenTofu: the APIs, the image repository, the Firestore database with its TTL policy and indexes, the master key's secret (not its value), a service account per service with only Firestore and the master key, both services, IAP access, and the workload identity pool that lets GitHub Actions deploy without keys. `.github/workflows/ci.yml` tests every pull request and push (the Firestore tests against the emulator), and on `main` builds the image, pushes it to Artifact Registry and deploys both services. OpenTofu leaves the services' image to the workflow.
+State is in Firestore. `deploy/` describes the infrastructure in OpenTofu: the APIs, the image repository, the Firestore database with its TTL policy and indexes, the master key's secret (not its value), a service account per service with only Firestore and the master key, both services, IAP access, and the workload identity pool that lets GitHub Actions deploy without keys. `.github/workflows/ci.yml` tests every pull request and push (the Firestore tests against the emulator), and for a release tag builds the image, pushes it to Artifact Registry and deploys both services (see [Releasing](#releasing)). OpenTofu leaves the services' image to the workflow.
 
 What has to be done by hand, once:
 
@@ -264,10 +264,28 @@ What has to be done by hand, once:
 
    The key goes from `keygen` straight into Secret Manager; keep no other copy you don't need. The services start with a placeholder image until the workflow deploys sibot. In a project without an organization, the first IAP setup may need the console (Security → Identity-Aware Proxy), since its OAuth client can't be made programmatically.
 3. **Anthropic workload identity federation.** In the Claude Console, Workload identity → Connect workload → Google Cloud, make a federation rule for the issuer `https://accounts.google.com`, the audience `https://api.anthropic.com`, and the two service accounts in `tofu output anthropic_federation_subjects` (match `sub` and `email`), targeting a service account in the bots' workspace with the scope `workspace:developer`. Put the rule's ID, the organization ID and the workspace ID in `anthropic` in `terraform.tfvars` and `tofu apply` again. See [Claude API credentials](#claude-api-credentials).
-4. **GitHub.** In the repository's Actions variables, set `GCP_PROJECT_ID`, `GCP_REGION`, `GCP_WIF_PROVIDER` (`tofu output github_wif_provider`), `GCP_DEPLOYER` (`tofu output github_deployer`) and `AR_REPOSITORY` (`tofu output image_repository`). Only `main` of the repository named in `github_repository` can deploy. Then push to `main`, or re-run the workflow.
+4. **GitHub.** In the repository's Actions variables, set `GCP_PROJECT_ID`, `GCP_REGION`, `GCP_WIF_PROVIDER` (`tofu output github_wif_provider`), `GCP_DEPLOYER` (`tofu output github_deployer`) and `AR_REPOSITORY` (`tofu output image_repository`). Only the CI workflow of the repository named in `github_repository`, running for a `v*` tag, can deploy. Then push a tag, as in [Releasing](#releasing).
 5. **Slack.** Open the admin UI (`tofu output admin_url`) as one of `admin_members`. New bots' manifests point Slack at `<bot_url>/slack/events` already. An app made for Socket Mode needs moving by hand: under Socket Mode, turn it off; under Event Subscriptions, set the Request URL to `<bot_url>/slack/events` (Slack checks it at once); then paste the app's Signing Secret (Basic Information → App Credentials) with its bot token on the bot's Slack app tab.
 
 Bots made with a local `sibot run` stay in its SQLite file: there is no copy to Firestore, so make them again in the deployed admin UI (each with its own Slack app, or move the app as in step 5).
+
+### Releasing
+
+Pushes to `main` only run the tests. A tag matching `v*` (e.g. `v0.1.0`) on a commit of `main` deploys:
+
+```sh
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+The workflow tests the tagged commit, refuses a tag whose commit isn't on `main`, and fails early if an Actions variable from step 4 is missing. The image is `…/sibot:v0.1.0`, also tagged with the commit's SHA and labelled with it (`org.opencontainers.image.revision`), so a running revision can be traced to its commit.
+
+To deploy an older tag again, e.g. to roll back, run the workflow from that tag: Actions → CI → Run workflow, choosing the tag under "Use workflow from", or
+
+```sh
+gh workflow run ci.yml --ref v0.1.0
+```
+
+A tag deployed before gets the image it was built with, not a rebuild. The workflow runs as it is at that tag. Run from a branch, it only tests.
 
 ## Development
 

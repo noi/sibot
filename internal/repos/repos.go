@@ -20,7 +20,7 @@ import (
 	"github.com/noi/sibot/internal/store"
 )
 
-// Store is the part of *store.Store repos uses.
+// Store is the part of store.Store repos uses.
 type Store interface {
 	ListRepositories(ctx context.Context, botID string) ([]store.Repository, error)
 	SetRepositories(ctx context.Context, botID string, repos []store.Repository) error
@@ -30,7 +30,7 @@ type Store interface {
 	DeleteGitHubApp(ctx context.Context) error
 }
 
-var _ Store = (*store.Store)(nil)
+var _ Store = store.Store(nil)
 
 // ErrInvalid wraps every validation error.
 var ErrInvalid = errors.New("invalid")

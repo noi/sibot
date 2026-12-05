@@ -67,7 +67,7 @@ var AdminOnly = map[Action]bool{
 }
 
 type Config struct {
-	Store  *store.Store
+	Store  store.Store
 	Manage *manage.Service
 	Repos  *repos.Service
 	Fleet  Fleet

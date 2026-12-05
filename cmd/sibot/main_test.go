@@ -23,6 +23,7 @@ import (
 	"github.com/noi/sibot/internal/fleet"
 	"github.com/noi/sibot/internal/secret"
 	"github.com/noi/sibot/internal/store"
+	"github.com/noi/sibot/internal/store/sqlite"
 )
 
 func env(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
@@ -100,7 +101,7 @@ func (e *e2e) chat(botToken string) *chatfake.Client {
 func TestServe(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	key, _ := secret.Parse(secret.Generate())
-	st, err := store.Open(ctx, store.Config{Path: filepath.Join(t.TempDir(), "sibot.db"), Key: key, Exclusive: true})
+	st, err := sqlite.Open(ctx, sqlite.Config{Path: filepath.Join(t.TempDir(), "sibot.db"), Key: key, Exclusive: true})
 	if err != nil {
 		t.Fatal(err)
 	}

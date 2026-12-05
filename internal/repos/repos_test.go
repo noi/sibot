@@ -13,12 +13,13 @@ import (
 	repofake "github.com/noi/sibot/internal/client/repo/fake"
 	"github.com/noi/sibot/internal/secret"
 	"github.com/noi/sibot/internal/store"
+	"github.com/noi/sibot/internal/store/sqlite"
 )
 
 var key = []byte("app-key")
 
 type harness struct {
-	st  *store.Store
+	st  store.Store
 	gh  *repofake.Client
 	ag  *agentfake.Client
 	svc *Service
@@ -28,7 +29,7 @@ type harness struct {
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 	k, _ := secret.Parse(secret.Generate())
-	st, err := store.Open(context.Background(), store.Config{Path: store.Memory, Key: k})
+	st, err := sqlite.Open(context.Background(), sqlite.Config{Path: sqlite.Memory, Key: k})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -30,6 +30,7 @@ import (
 	"github.com/noi/sibot/internal/repos"
 	"github.com/noi/sibot/internal/secret"
 	"github.com/noi/sibot/internal/store"
+	"github.com/noi/sibot/internal/store/sqlite"
 )
 
 type fakeFleet struct {
@@ -70,7 +71,7 @@ func (f *fakeFleet) Status(id string) fleet.Status {
 type harness struct {
 	t     *testing.T
 	srv   *httptest.Server
-	st    *store.Store
+	st    store.Store
 	ag    *agentfake.Client
 	fleet *fakeFleet
 	gh    *repofake.Client
@@ -96,7 +97,7 @@ func (h *harness) chat(botToken string) *chatfake.Client {
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 	key, _ := secret.Parse(secret.Generate())
-	st, err := store.Open(context.Background(), store.Config{Path: store.Memory, Key: key})
+	st, err := sqlite.Open(context.Background(), sqlite.Config{Path: sqlite.Memory, Key: key})
 	if err != nil {
 		t.Fatal(err)
 	}

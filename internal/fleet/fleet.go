@@ -17,7 +17,7 @@ import (
 	"github.com/noi/sibot/internal/store"
 )
 
-// Store is the part of *store.Store the fleet uses.
+// Store is the part of store.Store the fleet uses.
 type Store interface {
 	ListBots(ctx context.Context) ([]store.Bot, error)
 	GetBot(ctx context.Context, id string) (store.Bot, error)
@@ -25,10 +25,10 @@ type Store interface {
 	ListChannels(ctx context.Context, botID string) ([]store.Channel, error)
 	ListUsers(ctx context.Context, botID string) ([]store.User, error)
 	GetSettings(ctx context.Context) (store.Settings, error)
-	Bot(id string) *store.BotStore
+	Bot(id string) store.BotStore
 }
 
-var _ Store = (*store.Store)(nil)
+var _ Store = store.Store(nil)
 
 // Sessions says what a bot's new sessions are created with: its agent
 // (version), environment and memory store.

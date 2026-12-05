@@ -29,6 +29,7 @@ import (
 	"github.com/noi/sibot/internal/repos"
 	"github.com/noi/sibot/internal/secret"
 	"github.com/noi/sibot/internal/store"
+	"github.com/noi/sibot/internal/store/sqlite"
 	"github.com/noi/sibot/web"
 )
 
@@ -125,7 +126,7 @@ func runCmd(ctx context.Context, args []string, getenv func(string) string) erro
 		return errors.New("ANTHROPIC_API_KEY is not set")
 	}
 	log := slog.Default()
-	st, err := store.Open(ctx, store.Config{Path: f.db, Key: key, Exclusive: true, Logger: log})
+	st, err := sqlite.Open(ctx, sqlite.Config{Path: f.db, Key: key, Exclusive: true, Logger: log})
 	if err != nil {
 		return err
 	}
@@ -146,7 +147,7 @@ func slackClient(log *slog.Logger) func(store.SlackTokens) (chat.Client, error) 
 }
 
 type deps struct {
-	store    *store.Store
+	store    store.Store
 	api      agent.Resources
 	agent    agent.Client
 	github   repo.Client

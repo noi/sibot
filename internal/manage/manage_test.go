@@ -10,11 +10,12 @@ import (
 	"github.com/noi/sibot/internal/client/agent"
 	agentfake "github.com/noi/sibot/internal/client/agent/fake"
 	"github.com/noi/sibot/internal/store"
+	"github.com/noi/sibot/internal/store/sqlite"
 )
 
-func newService(t *testing.T) (*Service, *store.Store, *agentfake.Client) {
+func newService(t *testing.T) (*Service, store.Store, *agentfake.Client) {
 	t.Helper()
-	st, err := store.Open(context.Background(), store.Config{Path: store.Memory})
+	st, err := sqlite.Open(context.Background(), sqlite.Config{Path: sqlite.Memory})
 	if err != nil {
 		t.Fatal(err)
 	}

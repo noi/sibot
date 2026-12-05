@@ -89,7 +89,9 @@ image | other)
 		confirm "Apply this plan?" n || die "nothing applied"
 	fi
 	status=0
-	tf apply -input=false "$tmp/plan" || status=$?
+	# The same image as the plan, or deploy/image.auto.tfvars (the one
+	# deployed so far) would contradict it.
+	tf apply -input=false -var "image=$image" "$tmp/plan" || status=$?
 	# Whatever the apply got to, every later apply keeps it.
 	sync_image
 	[ "$status" = 0 ] || die "the apply failed; fix the cause and run make deploy again"

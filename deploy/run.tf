@@ -136,7 +136,8 @@ resource "google_cloud_run_v2_service" "admin" {
   ingress     = "INGRESS_TRAFFIC_ALL"
   iap_enabled = true
   # IAP on Cloud Run without a load balancer was a preview feature; BETA
-  # allows it either way.
+  # allows it either way. Cloud Run reports GA once nothing in the service
+  # needs more, so the difference is ignored after creation.
   launch_stage        = "BETA"
   deletion_protection = false
 
@@ -195,7 +196,7 @@ resource "google_cloud_run_v2_service" "admin" {
   }
 
   lifecycle {
-    ignore_changes  = [client, client_version]
+    ignore_changes  = [client, client_version, launch_stage]
     prevent_destroy = true
   }
 

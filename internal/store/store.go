@@ -1,181 +1,221 @@
-// Package store keeps sibot's state in SQLite: the bots, their sealed Slack
+// Package store defines what sibot keeps: the bots, their sealed Slack
 // tokens and the IDs of their Claude resources, which session belongs to
-// which Slack thread, and which Slack events were already handled. Callers
-// see only the app's own types; SQL and the driver stay inside this package.
+// which Slack thread, which Slack events were already handled, and the
+// GitHub App with the repositories each bot mounts.
+//
+// Store and BotStore are the operations the rest of sibot uses, in its own
+// terms. Each backend implements them (sqlite/ for local use and tests) and
+// must pass the conformance suite in storetest/; the invariants the suite
+// checks are written on the methods below.
 package store
 
 import (
 	"context"
-	"database/sql"
 	"errors"
-	"fmt"
-	"log/slog"
-	"net/url"
-	"os"
-	"strings"
 	"time"
 
-	// Pure Go (no cgo), so the binary cross-compiles and builds without Xcode tools.
-	"modernc.org/sqlite"
-	sqlite3 "modernc.org/sqlite/lib"
-
-	"github.com/noi/sibot/internal/secret"
+	"github.com/noi/sibot/internal/client/agent"
 )
 
-var ErrNotFound = errors.New("store: not found")
+var (
+	ErrNotFound = errors.New("store: not found")
+	// ErrNameTaken is returned when another bot that isn't deleted already
+	// has the name.
+	ErrNameTaken = errors.New("store: another bot has this name")
+	// ErrSlackAppTaken is returned when another bot that isn't deleted
+	// already uses the Slack app.
+	ErrSlackAppTaken = errors.New("store: another bot uses this Slack app")
+	// ErrNoKey is returned by the methods that seal or open secrets when the
+	// Store was opened without a master key.
+	ErrNoKey = errors.New("store: no master key to seal or open secrets")
+	// ErrThreadActive is returned by CreateThread when the thread already
+	// has a session that isn't archived.
+	ErrThreadActive = errors.New("store: thread already has an active session")
+	// ErrInUse is returned when the GitHub App would be removed or replaced
+	// by another while a bot's repositories go through it.
+	ErrInUse = errors.New("store: still in use")
+	// ErrLocked is returned by AcquireLease while another process holds the
+	// lease.
+	ErrLocked = errors.New("store: another sibot is running the bots on this database")
+)
 
-// ErrLocked is returned by Open with Exclusive when another process holds
-// the database.
-var ErrLocked = errors.New("store: another sibot is running on this database")
+// Store is everything sibot keeps, across bots.
+//
+// Every method that names a bot treats a deleted bot as missing
+// (ErrNotFound), except where it says otherwise. Timestamps the store sets
+// come from its clock, at millisecond precision.
+type Store interface {
+	// CreateBot adds a bot. b.ID must come from NewBotID; the caller picks
+	// it so it can name the bot's Claude resources before the bot is
+	// saved. The name must be unique among the bots that aren't deleted
+	// (ErrNameTaken). The new bot answers in listed channels (none yet), to
+	// every user, with memory access read_write; PromptLanguage defaults to
+	// "en". The returned bot has CreatedAt and UpdatedAt set.
+	CreateBot(ctx context.Context, b Bot) (Bot, error)
+	// GetBot returns ErrNotFound for a deleted bot.
+	GetBot(ctx context.Context, id string) (Bot, error)
+	// ListBots returns the bots that aren't deleted, oldest first (by
+	// CreatedAt, then ID).
+	ListBots(ctx context.Context) ([]Bot, error)
+	// UpdateBot saves the Name, Description, Enabled and ThreadIdleArchive
+	// of b, and nothing else. A name another live bot has fails with
+	// ErrNameTaken.
+	UpdateBot(ctx context.Context, b Bot) error
+	// DeleteBot marks the bot deleted and disabled, and forgets its Slack
+	// app and tokens, channels, users and repositories. Its threads and
+	// agent versions stay, so what it did can still be looked up, and its
+	// ID is never reused; its name and Slack app are free for another bot.
+	DeleteBot(ctx context.Context, id string) error
 
-// Memory is a Config.Path for tests: a fresh database that lives as long as
-// the Store.
-const Memory = ":memory:"
+	// SaveResources records the bot's Claude resources. An empty ID leaves
+	// the one already saved, so they can be saved one at a time as they
+	// are made.
+	SaveResources(ctx context.Context, botID, agentID, environmentID, memoryStoreID string) error
+	// SetPinnedVersion pins the agent version new sessions use; 0 follows
+	// the latest. A negative version is an error.
+	SetPinnedVersion(ctx context.Context, botID string, version int) error
+	// SetPromptLanguage fails on an empty language.
+	SetPromptLanguage(ctx context.Context, botID, lang string) error
+	// SetMemory fails on an Access other than read_write or read_only.
+	SetMemory(ctx context.Context, botID string, m MemorySettings) error
+	// RecordAgentVersion upserts the version (by bot and version number):
+	// recording one again replaces its summary and fixed part, and keeps
+	// its CreatedAt. An empty FixedLanguage is "en".
+	RecordAgentVersion(ctx context.Context, botID string, v AgentVersion) error
+	// ListAgentVersions returns the versions sibot made for the bot, by
+	// version.
+	ListAgentVersions(ctx context.Context, botID string) (map[int]AgentVersion, error)
 
-type Config struct {
-	// Path is the database file, created if missing, or Memory.
-	Path string
-	// Now defaults to time.Now.
-	Now    func() time.Time
-	Logger *slog.Logger
-	// Key seals and opens the secrets kept in the database. Without it the
-	// store works, but the methods that need it return ErrNoKey.
-	Key *secret.Key
-	// Exclusive makes Open fail with ErrLocked while another process has the
-	// database open with Exclusive. Running bots need it: Socket Mode spreads
-	// an app's events over its connections, so two processes running the
-	// same bots would each answer a random share of the messages.
-	Exclusive bool
+	// SaveSlack replaces the bot's Slack app and tokens. The tokens are
+	// sealed with the master key, bound to the bot and the field
+	// (TokenAAD), before they leave the process. An app another live bot
+	// uses fails with ErrSlackAppTaken: two bots on one app would each get
+	// a share of the other's events.
+	SaveSlack(ctx context.Context, botID string, app SlackApp, tok SlackTokens) error
+	// GetSlackApp returns ErrNotFound until the bot's tokens are saved.
+	GetSlackApp(ctx context.Context, botID string) (SlackApp, error)
+	// GetSlackTokens opens the bot's sealed tokens. A value sealed for
+	// another bot or field fails to open (secret.ErrCorrupt).
+	GetSlackTokens(ctx context.Context, botID string) (SlackTokens, error)
+
+	// SetChannels sets where the bot answers, replacing the list as a
+	// whole: on error (an empty or repeated ID, an unknown scope) nothing
+	// changes. The list is kept under ScopeAll too, so switching back to
+	// ScopeListed brings it back.
+	SetChannels(ctx context.Context, botID string, scope Scope, chs []Channel) error
+	// ListChannels returns the bot's channels by ID.
+	ListChannels(ctx context.Context, botID string) ([]Channel, error)
+	// SetUsers sets whom the bot answers, as SetChannels does where.
+	SetUsers(ctx context.Context, botID string, scope Scope, users []User) error
+	// ListUsers returns the bot's users by ID.
+	ListUsers(ctx context.Context, botID string) ([]User, error)
+
+	// GetSettings returns the defaults for what was never saved.
+	GetSettings(ctx context.Context) (Settings, error)
+	// SaveSettings refuses an idle archive under MinThreadIdleArchive and
+	// an empty model.
+	SaveSettings(ctx context.Context, set Settings) error
+
+	// ListThreads returns the newest threads first (by LastActiveAt), at
+	// most limit of them, of the bot with botID or of every bot when it is
+	// empty. Deleted bots' threads are included.
+	ListThreads(ctx context.Context, botID string, limit int) ([]BotThread, error)
+	// FindThread returns the thread that holds the session.
+	FindThread(ctx context.Context, id agent.SessionID) (BotThread, error)
+	// Bot scopes the store to one bot's threads and events. It doesn't
+	// check that the bot exists.
+	Bot(id string) BotStore
+
+	// SaveGitHubApp registers sibot's one GitHub App, or replaces its slug
+	// and key; the key is sealed (AppKeyAAD). Replacing it with another App
+	// fails with ErrInUse while a live bot has repositories: their
+	// installation IDs belong to the old App. Replacing the key of the
+	// same App keeps its CreatedAt.
+	SaveGitHubApp(ctx context.Context, app GitHubApp, privateKey []byte) error
+	// GetGitHubApp returns ErrNotFound when no App is registered.
+	GetGitHubApp(ctx context.Context) (GitHubApp, error)
+	// GetGitHubAppKey opens the App's private key. The App ID comes from
+	// the same record, so the two always match.
+	GetGitHubAppKey(ctx context.Context) (appID int64, key []byte, err error)
+	// DeleteGitHubApp forgets the App and its key: ErrInUse while a live
+	// bot has repositories, ErrNotFound when there is none.
+	DeleteGitHubApp(ctx context.Context) error
+	// SetRepositories replaces the bot's repositories as a whole. Binding
+	// any needs the App to be registered; an empty ID or name, or a
+	// repeated ID or full name, is an error and changes nothing.
+	SetRepositories(ctx context.Context, botID string, repos []Repository) error
+	// ListRepositories returns the bot's repositories by full name.
+	ListRepositories(ctx context.Context, botID string) ([]Repository, error)
+
+	// AcquireLease takes the right to run the bots on this store, or fails
+	// with ErrLocked while another process holds it. Only one process may
+	// run them: Slack spreads an app's events over its connections, so two
+	// processes running the same bots would each answer a share of the
+	// messages.
+	AcquireLease(ctx context.Context) (Lease, error)
+
+	Close() error
 }
 
-type Store struct {
-	db   *sql.DB
-	now  func() time.Time
-	log  *slog.Logger
-	key  *secret.Key
-	lock *os.File
+// Lease is the right to run the bots, held until Release or until it is
+// lost.
+type Lease interface {
+	// Lost is closed when the lease is lost: it couldn't be renewed in
+	// time, so another process may have taken it over. The holder must stop
+	// running bots. It isn't closed by Release.
+	Lost() <-chan struct{}
+	// Release gives the lease up, so another process can take it at once.
+	Release(ctx context.Context) error
 }
 
-// busyTimeout is how long a write waits for another process holding the
-// write lock (e.g. the sqlite3 CLI) before failing.
-const busyTimeout = 5 * time.Second
+// BotStore is the part of the store one bot reads and writes: its threads and
+// the Slack events it has seen. Two bots never see each other's.
+type BotStore interface {
+	// MarkEventSeen reports whether this is the first time eventID was
+	// seen, and records it. Concurrent calls with the same ID, from this
+	// process or another on the same store, get true exactly once. An ID
+	// stays remembered for at least EventRetention.
+	MarkEventSeen(ctx context.Context, eventID string) (bool, error)
+	// PruneEvents forgets the event IDs first seen more than EventRetention
+	// ago and returns how many.
+	PruneEvents(ctx context.Context) (int64, error)
 
-func Open(ctx context.Context, cfg Config) (*Store, error) {
-	if cfg.Path == "" {
-		return nil, errors.New("store: empty path")
-	}
-	// The path becomes a file: URI, where these would start the query or fragment.
-	if strings.ContainsAny(cfg.Path, "?#") {
-		return nil, fmt.Errorf("store: path %q contains ? or #", cfg.Path)
-	}
-	var lock *os.File
-	if cfg.Exclusive && cfg.Path != Memory {
-		var err error
-		if lock, err = lockFile(cfg.Path + ".lock"); err != nil {
-			return nil, fmt.Errorf("store: %s: %w", cfg.Path, err)
-		}
-	}
-	db, err := sql.Open("sqlite", dsn(cfg.Path))
-	if err != nil {
-		closeLock(lock)
-		return nil, fmt.Errorf("store: open %s: %w", cfg.Path, err)
-	}
-	// One connection serializes the process's own reads and writes, so they
-	// never see SQLITE_BUSY from each other; the bot's load is a few queries
-	// per message. It is also what keeps a Memory database alive: each new
-	// connection to :memory: would be a separate, empty database.
-	db.SetMaxOpenConns(1)
-	db.SetConnMaxLifetime(0)
-	db.SetConnMaxIdleTime(0)
-
-	if err := migrate(ctx, db, migrations); err != nil {
-		_ = db.Close()
-		closeLock(lock)
-		return nil, fmt.Errorf("store: %s: %w", cfg.Path, err)
-	}
-
-	s := &Store{db: db, now: cfg.Now, log: cfg.Logger, key: cfg.Key, lock: lock}
-	if s.now == nil {
-		s.now = time.Now
-	}
-	if s.log == nil {
-		s.log = slog.Default()
-	}
-	return s, nil
+	// CreateThread maps the thread to a new session. A thread whose session
+	// was archived gets the new one in its place, with Turns, SeenTS and
+	// ArchivedAt reset; a thread with an active session is left alone and
+	// ErrThreadActive returned, so two racing mentions can't both attach a
+	// session and leak one.
+	CreateThread(ctx context.Context, key ThreadKey, id agent.SessionID, startedBy string) (Thread, error)
+	// GetThread returns archived threads too; check Thread.Archived.
+	GetThread(ctx context.Context, key ThreadKey) (Thread, error)
+	// TouchThread records activity now, which postpones the idle archive.
+	TouchThread(ctx context.Context, key ThreadKey) error
+	// FinishTurn adds one to Turns and records activity now. Concurrent
+	// calls each count.
+	FinishTurn(ctx context.Context, key ThreadKey) error
+	// MarkThreadSeen records ts as the newest message the session has been
+	// sent.
+	MarkThreadSeen(ctx context.Context, key ThreadKey, ts string) error
+	// MarkThreadArchived records that the bot archived the thread's
+	// session. It is a no-op on a thread already marked, keeping the first
+	// time.
+	MarkThreadArchived(ctx context.Context, key ThreadKey) error
+	// ListIdleThreads returns the active threads with no activity for at
+	// least idle, least recently active first.
+	ListIdleThreads(ctx context.Context, idle time.Duration) ([]Thread, error)
+	// ListActiveThreads returns the threads whose session isn't archived,
+	// least recently active first.
+	ListActiveThreads(ctx context.Context) ([]Thread, error)
 }
 
-// dsn sets the pragmas per connection, so they survive database/sql replacing
-// a broken connection.
-func dsn(path string) string {
-	q := url.Values{}
-	q.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", busyTimeout.Milliseconds()))
-	// WAL lets readers in other processes (the sqlite3 CLI) work while
-	// the bot writes. A Memory database ignores it.
-	q.Add("_pragma", "journal_mode(WAL)")
-	// In WAL mode NORMAL can lose the last commits on power loss but never
-	// corrupts the file; losing a moment of dedup or thread state is acceptable.
-	q.Add("_pragma", "synchronous(NORMAL)")
-	q.Add("_pragma", "foreign_keys(ON)")
-	// BEGIN IMMEDIATE takes the write lock up front, so busy_timeout applies;
-	// a deferred transaction that upgrades to a write can fail with
-	// SQLITE_BUSY without waiting.
-	q.Set("_txlock", "immediate")
-	return "file:" + path + "?" + q.Encode()
-}
-
-func (s *Store) Close() error {
-	err := s.db.Close()
-	closeLock(s.lock)
-	return err
-}
-
-func closeLock(f *os.File) {
-	if f != nil {
-		_ = f.Close()
-	}
-}
-
-// Timestamps are stored as Unix milliseconds.
-func (s *Store) nowMillis() int64 {
-	return s.now().UnixMilli()
-}
-
-func fromMillis(ms int64) time.Time {
-	return time.UnixMilli(ms)
-}
-
-// tx runs fn in a transaction. The error names op.
-func (s *Store) tx(ctx context.Context, op string, fn func(*sql.Tx) error) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("store: %s: %w", op, err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	if err := fn(tx); err != nil {
-		return fmt.Errorf("store: %s: %w", op, err)
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("store: %s: %w", op, err)
-	}
-	return nil
-}
-
-// expectOne turns an update that matched no row into ErrNotFound.
-func expectOne(res sql.Result, err error, op string) error {
-	if err != nil {
-		return fmt.Errorf("store: %s: %w", op, err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("store: %s: %w", op, err)
-	}
-	if n == 0 {
-		return fmt.Errorf("store: %s: %w", op, ErrNotFound)
-	}
-	return nil
-}
-
-func isUnique(err error) bool {
-	var e *sqlite.Error
-	return errors.As(err, &e) && (e.Code() == sqlite3.SQLITE_CONSTRAINT_UNIQUE || e.Code() == sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY)
-}
+// EventRetention is how long MarkEventSeen remembers an event_id; PruneEvents
+// forgets older ones.
+//
+// Slack retries an event that wasn't acked within 3 seconds up to 3 times:
+// nearly immediately, after 1 minute and after 5 minutes. Apps that opt in to
+// Delayed Events also get hourly retries for 24 hours after that
+// (https://docs.slack.dev/apis/events-api/, "Retries" and "Delayed events
+// retry"). The Socket Mode docs give no schedule of their own; its payloads
+// are the Events API ones. 48 hours covers even Delayed Events with margin,
+// and an event_id record is a few dozen bytes.
+const EventRetention = 48 * time.Hour

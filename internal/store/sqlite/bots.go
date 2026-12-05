@@ -1,98 +1,21 @@
-package store
+package sqlite
 
 import (
 	"cmp"
 	"context"
-	"crypto/rand"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/noi/sibot/internal/store"
 )
-
-var (
-	// ErrNameTaken is returned when another bot already has the name.
-	ErrNameTaken = errors.New("store: another bot has this name")
-	// ErrSlackAppTaken is returned when another bot already uses the Slack app.
-	ErrSlackAppTaken = errors.New("store: another bot uses this Slack app")
-	// ErrNoKey is returned by the methods that seal or open secrets when the
-	// Store was opened without a master key.
-	ErrNoKey = errors.New("store: no master key to seal or open secrets")
-)
-
-// NewBotID returns a random (version 4) UUID without hyphens. It is also the
-// suffix of the bot's Claude resource names, so it must not change.
-func NewBotID() string {
-	var b [16]byte
-	_, _ = rand.Read(b[:]) // crypto/rand.Read never fails; it crashes the program instead
-	b[6] = b[6]&0x0f | 0x40
-	b[8] = b[8]&0x3f | 0x80
-	return hex.EncodeToString(b[:])
-}
-
-func validBotID(id string) bool {
-	if len(id) != 32 {
-		return false
-	}
-	_, err := hex.DecodeString(id)
-	return err == nil
-}
-
-type Bot struct {
-	ID          string
-	Name        string
-	Description string
-	// Enabled is whether the bot should be running; whether it is, is the
-	// runner's business.
-	Enabled bool
-	// ThreadIdleArchive is zero when the bot uses the global default.
-	ThreadIdleArchive time.Duration
-
-	// The bot's Claude resources, empty until made. They are saved with
-	// SaveResources, not UpdateBot.
-	AgentID, EnvironmentID, MemoryStoreID string
-	// PinnedVersion is the agent version new sessions use; 0 follows the
-	// latest. Saved with SetPinnedVersion.
-	PinnedVersion int
-	// Memory is saved with SetMemory.
-	Memory MemorySettings
-	// ChannelScope and UserScope are saved with SetChannels and SetUsers.
-	// A new bot answers in no channel and to every user.
-	ChannelScope, UserScope Scope
-	// PromptLanguage is the language of the bot's prompts ("en", "ja"),
-	// set by CreateBot ("en" when empty) and SetPromptLanguage.
-	PromptLanguage string
-
-	// Set by the store.
-	CreatedAt, UpdatedAt time.Time
-}
-
-// Scope says whom a bot answers: everyone, or only those listed. Under
-// ScopeListed an empty list means no one.
-type Scope string
-
-const (
-	ScopeAll    Scope = "all"
-	ScopeListed Scope = "listed"
-)
-
-func (s Scope) valid() bool { return s == ScopeAll || s == ScopeListed }
-
-// MemorySettings are how the bot's memory store is attached to its sessions. The
-// store always exists; only an enabled one is attached.
-type MemorySettings struct {
-	Enabled bool
-	// Access is "read_write" or "read_only".
-	Access       string
-	Instructions string
-}
 
 // CreateBot adds a bot. b.ID must come from NewBotID; the caller picks it so
 // it can name the bot's Claude resources before the bot is saved.
-func (s *Store) CreateBot(ctx context.Context, b Bot) (Bot, error) {
-	if !validBotID(b.ID) || b.Name == "" {
-		return Bot{}, fmt.Errorf("store: create bot: invalid ID %q or empty name", b.ID)
+func (s *Store) CreateBot(ctx context.Context, b store.Bot) (store.Bot, error) {
+	if !store.ValidBotID(b.ID) || b.Name == "" {
+		return store.Bot{}, fmt.Errorf("store: create bot: invalid ID %q or empty name", b.ID)
 	}
 	now := s.nowMillis()
 	if b.PromptLanguage == "" {
@@ -103,14 +26,14 @@ INSERT INTO bots (id, name, description, enabled, thread_idle_archive, prompt_la
 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		b.ID, b.Name, b.Description, b.Enabled, nullDuration(b.ThreadIdleArchive), b.PromptLanguage, now, now)
 	if isUnique(err) {
-		return Bot{}, fmt.Errorf("store: create bot %q: %w", b.Name, ErrNameTaken)
+		return store.Bot{}, fmt.Errorf("store: create bot %q: %w", b.Name, store.ErrNameTaken)
 	}
 	if err != nil {
-		return Bot{}, fmt.Errorf("store: create bot %q: %w", b.Name, err)
+		return store.Bot{}, fmt.Errorf("store: create bot %q: %w", b.Name, err)
 	}
 	b.CreatedAt, b.UpdatedAt = fromMillis(now), fromMillis(now)
-	b.Memory = MemorySettings{Access: "read_write"}
-	b.ChannelScope, b.UserScope = ScopeListed, ScopeAll
+	b.Memory = store.MemorySettings{Access: "read_write"}
+	b.ChannelScope, b.UserScope = store.ScopeListed, store.ScopeAll
 	return b, nil
 }
 
@@ -149,7 +72,7 @@ func (s *Store) SetPromptLanguage(ctx context.Context, botID, lang string) error
 	return expectOne(res, err, "set prompt language of bot "+botID)
 }
 
-func (s *Store) SetMemory(ctx context.Context, botID string, m MemorySettings) error {
+func (s *Store) SetMemory(ctx context.Context, botID string, m store.MemorySettings) error {
 	if m.Access != "read_write" && m.Access != "read_only" {
 		return fmt.Errorf("store: set memory of bot %s: access %q", botID, m.Access)
 	}
@@ -159,19 +82,7 @@ WHERE id = ? AND deleted_at IS NULL`, m.Enabled, m.Access, m.Instructions, s.now
 	return expectOne(res, err, "set memory of bot "+botID)
 }
 
-// AgentVersion is a version of a bot's agent that sibot made.
-type AgentVersion struct {
-	Version int
-	Summary string
-	// FixedVersion and FixedLanguage are the version and language of
-	// sibot's fixed system prompt part the agent version was made with.
-	FixedVersion  int
-	FixedLanguage string
-	// Set by the store.
-	CreatedAt time.Time
-}
-
-func (s *Store) RecordAgentVersion(ctx context.Context, botID string, v AgentVersion) error {
+func (s *Store) RecordAgentVersion(ctx context.Context, botID string, v store.AgentVersion) error {
 	_, err := s.db.ExecContext(ctx, `
 INSERT INTO agent_versions (bot_id, version, summary, fixed_version, fixed_language, created_at) VALUES (?, ?, ?, ?, ?, ?)
 ON CONFLICT (bot_id, version) DO UPDATE SET
@@ -184,16 +95,16 @@ ON CONFLICT (bot_id, version) DO UPDATE SET
 }
 
 // ListAgentVersions returns the versions sibot made for the bot, by version.
-func (s *Store) ListAgentVersions(ctx context.Context, botID string) (map[int]AgentVersion, error) {
+func (s *Store) ListAgentVersions(ctx context.Context, botID string) (map[int]store.AgentVersion, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT version, summary, fixed_version, fixed_language, created_at FROM agent_versions WHERE bot_id = ?`, botID)
 	if err != nil {
 		return nil, fmt.Errorf("store: list agent versions of bot %s: %w", botID, err)
 	}
 	defer func() { _ = rows.Close() }()
-	out := map[int]AgentVersion{}
+	out := map[int]store.AgentVersion{}
 	for rows.Next() {
 		var (
-			v       AgentVersion
+			v       store.AgentVersion
 			created int64
 		)
 		if err := rows.Scan(&v.Version, &v.Summary, &v.FixedVersion, &v.FixedLanguage, &created); err != nil {
@@ -208,24 +119,24 @@ func (s *Store) ListAgentVersions(ctx context.Context, botID string) (map[int]Ag
 	return out, nil
 }
 
-// GetBot returns ErrNotFound for a deleted bot.
-func (s *Store) GetBot(ctx context.Context, id string) (Bot, error) {
+// GetBot returns store.ErrNotFound for a deleted bot.
+func (s *Store) GetBot(ctx context.Context, id string) (store.Bot, error) {
 	b, err := scanBot(s.db.QueryRowContext(ctx, `
 SELECT id, name, description, enabled, thread_idle_archive, created_at, updated_at,
 	agent_id, environment_id, memory_store_id, pinned_version, memory_enabled, memory_access, memory_instructions,
 	channel_scope, user_scope, prompt_language
 FROM bots WHERE id = ? AND deleted_at IS NULL`, id))
 	if errors.Is(err, sql.ErrNoRows) {
-		return Bot{}, fmt.Errorf("store: get bot %s: %w", id, ErrNotFound)
+		return store.Bot{}, fmt.Errorf("store: get bot %s: %w", id, store.ErrNotFound)
 	}
 	if err != nil {
-		return Bot{}, fmt.Errorf("store: get bot %s: %w", id, err)
+		return store.Bot{}, fmt.Errorf("store: get bot %s: %w", id, err)
 	}
 	return b, nil
 }
 
 // ListBots returns the bots that aren't deleted, oldest first.
-func (s *Store) ListBots(ctx context.Context) ([]Bot, error) {
+func (s *Store) ListBots(ctx context.Context) ([]store.Bot, error) {
 	rows, err := s.db.QueryContext(ctx, `
 SELECT id, name, description, enabled, thread_idle_archive, created_at, updated_at,
 	agent_id, environment_id, memory_store_id, pinned_version, memory_enabled, memory_access, memory_instructions,
@@ -235,7 +146,7 @@ FROM bots WHERE deleted_at IS NULL ORDER BY created_at, id`)
 		return nil, fmt.Errorf("store: list bots: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-	var out []Bot
+	var out []store.Bot
 	for rows.Next() {
 		b, err := scanBot(rows)
 		if err != nil {
@@ -250,7 +161,7 @@ FROM bots WHERE deleted_at IS NULL ORDER BY created_at, id`)
 }
 
 // UpdateBot saves the name, description, Enabled and ThreadIdleArchive of b.
-func (s *Store) UpdateBot(ctx context.Context, b Bot) error {
+func (s *Store) UpdateBot(ctx context.Context, b store.Bot) error {
 	if b.Name == "" {
 		return fmt.Errorf("store: update bot %s: empty name", b.ID)
 	}
@@ -259,7 +170,7 @@ UPDATE bots SET name = ?, description = ?, enabled = ?, thread_idle_archive = ?,
 WHERE id = ? AND deleted_at IS NULL`,
 		b.Name, b.Description, b.Enabled, nullDuration(b.ThreadIdleArchive), s.nowMillis(), b.ID)
 	if isUnique(err) {
-		return fmt.Errorf("store: update bot %s: %w", b.ID, ErrNameTaken)
+		return fmt.Errorf("store: update bot %s: %w", b.ID, store.ErrNameTaken)
 	}
 	return expectOne(res, err, "update bot "+b.ID)
 }
@@ -283,16 +194,16 @@ func (s *Store) DeleteBot(ctx context.Context, id string) error {
 	})
 }
 
-func scanBot(r scanner) (Bot, error) {
+func scanBot(r scanner) (store.Bot, error) {
 	var (
-		b                Bot
+		b                store.Bot
 		idle, pinned     sql.NullInt64
 		created, updated int64
 	)
 	if err := r.Scan(&b.ID, &b.Name, &b.Description, &b.Enabled, &idle, &created, &updated,
 		&b.AgentID, &b.EnvironmentID, &b.MemoryStoreID, &pinned, &b.Memory.Enabled, &b.Memory.Access, &b.Memory.Instructions,
 		&b.ChannelScope, &b.UserScope, &b.PromptLanguage); err != nil {
-		return Bot{}, err
+		return store.Bot{}, err
 	}
 	b.PinnedVersion = int(pinned.Int64)
 	if idle.Valid {
@@ -302,39 +213,25 @@ func scanBot(r scanner) (Bot, error) {
 	return b, nil
 }
 
-// SlackApp is what auth.test said about a bot's Slack app. The tokens are
-// kept apart, in SlackTokens, and only the runner reads them.
-type SlackApp struct {
-	TeamID, TeamName, TeamDomain string
-	BotUserID, BotUserName       string
-	AppID                        string
-	// Set by the store.
-	UpdatedAt time.Time
-}
-
-type SlackTokens struct {
-	BotToken, AppToken string
-}
-
 // SaveSlack replaces the bot's Slack app and tokens. The tokens are sealed
 // with the master key, bound to the bot and the field, before they are
 // written.
-func (s *Store) SaveSlack(ctx context.Context, botID string, app SlackApp, tok SlackTokens) error {
+func (s *Store) SaveSlack(ctx context.Context, botID string, app store.SlackApp, tok store.SlackTokens) error {
 	if s.key == nil {
-		return fmt.Errorf("store: save Slack tokens of bot %s: %w", botID, ErrNoKey)
+		return fmt.Errorf("store: save Slack tokens of bot %s: %w", botID, store.ErrNoKey)
 	}
 	if app.AppID == "" || tok.BotToken == "" || tok.AppToken == "" {
 		return fmt.Errorf("store: save Slack tokens of bot %s: app ID and both tokens are required", botID)
 	}
-	botTok := s.key.Seal([]byte(tok.BotToken), tokenAAD(botID, "slack_bot_token"))
-	appTok := s.key.Seal([]byte(tok.AppToken), tokenAAD(botID, "slack_app_token"))
+	botTok := s.key.Seal([]byte(tok.BotToken), store.TokenAAD(botID, store.FieldBotToken))
+	appTok := s.key.Seal([]byte(tok.AppToken), store.TokenAAD(botID, store.FieldAppToken))
 	err := s.tx(ctx, "save Slack tokens of bot "+botID, func(tx *sql.Tx) error {
 		var n int
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM bots WHERE id = ? AND deleted_at IS NULL`, botID).Scan(&n); err != nil {
 			return err
 		}
 		if n == 0 {
-			return ErrNotFound
+			return store.ErrNotFound
 		}
 		_, err := tx.ExecContext(ctx, `
 INSERT INTO bot_slack (bot_id, bot_token, app_token, key_id, team_id, team_name, team_domain,
@@ -350,15 +247,15 @@ ON CONFLICT (bot_id) DO UPDATE SET
 		return err
 	})
 	if isUnique(err) {
-		return fmt.Errorf("store: save Slack tokens of bot %s: %w", botID, ErrSlackAppTaken)
+		return fmt.Errorf("store: save Slack tokens of bot %s: %w", botID, store.ErrSlackAppTaken)
 	}
 	return err
 }
 
-// GetSlackApp returns ErrNotFound until the bot's tokens are saved.
-func (s *Store) GetSlackApp(ctx context.Context, botID string) (SlackApp, error) {
+// GetSlackApp returns store.ErrNotFound until the bot's tokens are saved.
+func (s *Store) GetSlackApp(ctx context.Context, botID string) (store.SlackApp, error) {
 	var (
-		a       SlackApp
+		a       store.SlackApp
 		updated int64
 	)
 	err := s.db.QueryRowContext(ctx, `
@@ -366,10 +263,10 @@ SELECT team_id, team_name, team_domain, bot_user_id, bot_user_name, app_id, upda
 FROM bot_slack WHERE bot_id = ?`, botID).
 		Scan(&a.TeamID, &a.TeamName, &a.TeamDomain, &a.BotUserID, &a.BotUserName, &a.AppID, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
-		return SlackApp{}, fmt.Errorf("store: get Slack app of bot %s: %w", botID, ErrNotFound)
+		return store.SlackApp{}, fmt.Errorf("store: get Slack app of bot %s: %w", botID, store.ErrNotFound)
 	}
 	if err != nil {
-		return SlackApp{}, fmt.Errorf("store: get Slack app of bot %s: %w", botID, err)
+		return store.SlackApp{}, fmt.Errorf("store: get Slack app of bot %s: %w", botID, err)
 	}
 	a.UpdatedAt = fromMillis(updated)
 	return a, nil
@@ -377,47 +274,32 @@ FROM bot_slack WHERE bot_id = ?`, botID).
 
 // GetSlackTokens opens the bot's sealed tokens. Only the runner needs them:
 // the admin API never shows a token.
-func (s *Store) GetSlackTokens(ctx context.Context, botID string) (SlackTokens, error) {
+func (s *Store) GetSlackTokens(ctx context.Context, botID string) (store.SlackTokens, error) {
 	if s.key == nil {
-		return SlackTokens{}, fmt.Errorf("store: get Slack tokens of bot %s: %w", botID, ErrNoKey)
+		return store.SlackTokens{}, fmt.Errorf("store: get Slack tokens of bot %s: %w", botID, store.ErrNoKey)
 	}
 	var botTok, appTok []byte
 	err := s.db.QueryRowContext(ctx, `SELECT bot_token, app_token FROM bot_slack WHERE bot_id = ?`, botID).Scan(&botTok, &appTok)
 	if errors.Is(err, sql.ErrNoRows) {
-		return SlackTokens{}, fmt.Errorf("store: get Slack tokens of bot %s: %w", botID, ErrNotFound)
+		return store.SlackTokens{}, fmt.Errorf("store: get Slack tokens of bot %s: %w", botID, store.ErrNotFound)
 	}
 	if err != nil {
-		return SlackTokens{}, fmt.Errorf("store: get Slack tokens of bot %s: %w", botID, err)
+		return store.SlackTokens{}, fmt.Errorf("store: get Slack tokens of bot %s: %w", botID, err)
 	}
-	b, err := s.key.Open(botTok, tokenAAD(botID, "slack_bot_token"))
+	b, err := s.key.Open(botTok, store.TokenAAD(botID, store.FieldBotToken))
 	if err != nil {
-		return SlackTokens{}, fmt.Errorf("store: open Slack bot token of bot %s: %w", botID, err)
+		return store.SlackTokens{}, fmt.Errorf("store: open Slack bot token of bot %s: %w", botID, err)
 	}
-	a, err := s.key.Open(appTok, tokenAAD(botID, "slack_app_token"))
+	a, err := s.key.Open(appTok, store.TokenAAD(botID, store.FieldAppToken))
 	if err != nil {
-		return SlackTokens{}, fmt.Errorf("store: open Slack app token of bot %s: %w", botID, err)
+		return store.SlackTokens{}, fmt.Errorf("store: open Slack app token of bot %s: %w", botID, err)
 	}
-	return SlackTokens{BotToken: string(b), AppToken: string(a)}, nil
+	return store.SlackTokens{BotToken: string(b), AppToken: string(a)}, nil
 }
 
-func tokenAAD(botID, field string) string {
-	return "bot/" + botID + "/" + field
-}
-
-// Channel is a channel the bot answers in. Name is for display only, as of
-// when it was saved.
-type Channel struct {
-	ID, Name string
-}
-
-// User is a user the bot answers. Name is for display only.
-type User struct {
-	ID, Name string
-}
-
-// SetChannels sets where the bot answers. The list is kept under ScopeAll
-// too, so switching back to ScopeListed brings it back.
-func (s *Store) SetChannels(ctx context.Context, botID string, scope Scope, chs []Channel) error {
+// SetChannels sets where the bot answers. The list is kept under store.ScopeAll
+// too, so switching back to store.ScopeListed brings it back.
+func (s *Store) SetChannels(ctx context.Context, botID string, scope store.Scope, chs []store.Channel) error {
 	rows := make([][2]string, len(chs))
 	for i, c := range chs {
 		rows[i] = [2]string{c.ID, c.Name}
@@ -425,17 +307,17 @@ func (s *Store) SetChannels(ctx context.Context, botID string, scope Scope, chs 
 	return s.replaceList(ctx, "bot_channels", "channel_id", "channel_scope", botID, scope, rows)
 }
 
-func (s *Store) ListChannels(ctx context.Context, botID string) ([]Channel, error) {
+func (s *Store) ListChannels(ctx context.Context, botID string) ([]store.Channel, error) {
 	rows, err := s.list(ctx, "bot_channels", "channel_id", botID)
-	out := make([]Channel, len(rows))
+	out := make([]store.Channel, len(rows))
 	for i, r := range rows {
-		out[i] = Channel{ID: r[0], Name: r[1]}
+		out[i] = store.Channel{ID: r[0], Name: r[1]}
 	}
 	return out, err
 }
 
 // SetUsers sets whom the bot answers, as SetChannels does where.
-func (s *Store) SetUsers(ctx context.Context, botID string, scope Scope, users []User) error {
+func (s *Store) SetUsers(ctx context.Context, botID string, scope store.Scope, users []store.User) error {
 	rows := make([][2]string, len(users))
 	for i, u := range users {
 		rows[i] = [2]string{u.ID, u.Name}
@@ -443,18 +325,18 @@ func (s *Store) SetUsers(ctx context.Context, botID string, scope Scope, users [
 	return s.replaceList(ctx, "bot_users", "user_id", "user_scope", botID, scope, rows)
 }
 
-func (s *Store) ListUsers(ctx context.Context, botID string) ([]User, error) {
+func (s *Store) ListUsers(ctx context.Context, botID string) ([]store.User, error) {
 	rows, err := s.list(ctx, "bot_users", "user_id", botID)
-	out := make([]User, len(rows))
+	out := make([]store.User, len(rows))
 	for i, r := range rows {
-		out[i] = User{ID: r[0], Name: r[1]}
+		out[i] = store.User{ID: r[0], Name: r[1]}
 	}
 	return out, err
 }
 
 // table, idCol and scopeCol are constants from this file, never input.
-func (s *Store) replaceList(ctx context.Context, table, idCol, scopeCol, botID string, scope Scope, rows [][2]string) error {
-	if !scope.valid() {
+func (s *Store) replaceList(ctx context.Context, table, idCol, scopeCol, botID string, scope store.Scope, rows [][2]string) error {
+	if !scope.Valid() {
 		return fmt.Errorf("store: set %s of bot %s: scope %q", table, botID, scope)
 	}
 	return s.tx(ctx, "set "+table+" of bot "+botID, func(tx *sql.Tx) error {
@@ -466,7 +348,7 @@ func (s *Store) replaceList(ctx context.Context, table, idCol, scopeCol, botID s
 		if n, err := res.RowsAffected(); err != nil {
 			return err
 		} else if n == 0 {
-			return ErrNotFound
+			return store.ErrNotFound
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE bot_id = ?`, botID); err != nil {
 			return err

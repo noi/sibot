@@ -15,7 +15,9 @@ internal/fleet/         runs every enabled bot in the database, each on its own 
 internal/manage/        creates, edits and deletes bots with their agent, environment and memory store
   prompts/              the default prompt and sibot's fixed part of every system prompt
 internal/bot/           thread mode: mention → session → streamed reply; idle archive
-internal/store/         SQLite state: bots, sealed tokens, thread ⇄ session, seen event IDs
+internal/store/         what sibot keeps (bots, sealed tokens, thread ⇄ session, seen event IDs), as interfaces
+  sqlite/               SQLite implementation, for one machine and for tests
+  storetest/            conformance suite every implementation must pass
 internal/secret/        seals the credentials kept in the database with the master key
 internal/client/agent/  Managed Agents interface and types (no SDK import)
   claude/               implementation; the only place allowed to import anthropic-sdk-go
@@ -30,7 +32,7 @@ internal/repos/         the GitHub App and the repositories each bot mounts; min
 web/                    the admin UI (React)
 ```
 
-The depguard rules in `.golangci.yml` enforce the import restrictions, including keeping `database/sql` and the SQLite driver inside `internal/store`.
+The depguard rules in `.golangci.yml` enforce the import restrictions, including keeping `database/sql` and the SQLite driver inside `internal/store/`.
 
 ## Running sibot
 

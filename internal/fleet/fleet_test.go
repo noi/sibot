@@ -16,11 +16,12 @@ import (
 	chatfake "github.com/noi/sibot/internal/client/chat/fake"
 	"github.com/noi/sibot/internal/secret"
 	"github.com/noi/sibot/internal/store"
+	"github.com/noi/sibot/internal/store/sqlite"
 )
 
 type harness struct {
 	t     *testing.T
-	st    *store.Store
+	st    store.Store
 	ag    *agentfake.Client
 	fleet *Fleet
 
@@ -38,7 +39,7 @@ func newHarness(t *testing.T) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.Open(context.Background(), store.Config{Path: store.Memory, Key: key})
+	st, err := sqlite.Open(context.Background(), sqlite.Config{Path: sqlite.Memory, Key: key})
 	if err != nil {
 		t.Fatal(err)
 	}

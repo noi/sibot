@@ -21,7 +21,7 @@ import (
 	"github.com/noi/sibot/internal/store"
 )
 
-// Store is the part of *store.Store manage uses.
+// Store is the part of store.Store manage uses.
 type Store interface {
 	CreateBot(ctx context.Context, b store.Bot) (store.Bot, error)
 	GetBot(ctx context.Context, id string) (store.Bot, error)
@@ -34,10 +34,10 @@ type Store interface {
 	RecordAgentVersion(ctx context.Context, botID string, v store.AgentVersion) error
 	ListAgentVersions(ctx context.Context, botID string) (map[int]store.AgentVersion, error)
 	GetSettings(ctx context.Context) (store.Settings, error)
-	Bot(id string) *store.BotStore
+	Bot(id string) store.BotStore
 }
 
-var _ Store = (*store.Store)(nil)
+var _ Store = store.Store(nil)
 
 var (
 	// ErrInvalid wraps every validation error, so callers can tell a bad

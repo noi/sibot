@@ -15,6 +15,7 @@ import (
 	"github.com/noi/sibot/internal/client/chat"
 	chatfake "github.com/noi/sibot/internal/client/chat/fake"
 	"github.com/noi/sibot/internal/store"
+	"github.com/noi/sibot/internal/store/sqlite"
 )
 
 const (
@@ -69,7 +70,7 @@ type harness struct {
 	t      *testing.T
 	ag     *agentfake.Client
 	chat   *recChat
-	st     *store.BotStore
+	st     store.BotStore
 	now    *clock
 	bot    *Bot
 	cancel context.CancelFunc
@@ -98,7 +99,7 @@ func (c *clock) Advance(d time.Duration) {
 func newHarness(t *testing.T, opts ...func(*Config)) *harness {
 	t.Helper()
 	now := &clock{t: time.Date(2026, 11, 29, 9, 0, 0, 0, time.UTC)}
-	st, err := store.Open(context.Background(), store.Config{Path: store.Memory, Now: now.Now})
+	st, err := sqlite.Open(context.Background(), sqlite.Config{Path: sqlite.Memory, Now: now.Now})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -767,7 +768,7 @@ func TestShutdownMidTurn(t *testing.T) {
 // lostRace makes another process attach a session to the thread just before
 // the bot does.
 type lostRace struct {
-	*store.BotStore
+	store.BotStore
 	other agent.SessionID
 }
 
@@ -851,7 +852,7 @@ func TestSweepPrunesEvents(t *testing.T) {
 func TestNewValidates(t *testing.T) {
 	base := func() Config {
 		return Config{
-			Agent: agentfake.New(), Chat: chatfake.New(), Store: &store.BotStore{},
+			Agent: agentfake.New(), Chat: chatfake.New(), Store: struct{ Store }{},
 			Channels:    map[string]Channel{channel: {Session: spec}},
 			IdleArchive: time.Hour,
 		}

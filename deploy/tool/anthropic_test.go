@@ -27,6 +27,9 @@ type fakeAdmin struct {
 	workspaces  []workspace
 	posts       []string
 	lastRuleReq map[string]any
+	// forbidden answers as for an individual account: 403 from /me and
+	// the workspaces, 404 from the rest.
+	forbidden bool
 }
 
 func newFakeAdmin() *fakeAdmin {
@@ -47,6 +50,14 @@ func (f *fakeAdmin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.forbidden {
+		if r.URL.Path == "/v1/organizations/me" || r.URL.Path == "/v1/organizations/workspaces" {
+			http.Error(w, `{"type":"error","error":{"type":"permission_error","message":"Missing permissions."}}`, http.StatusForbidden)
+		} else {
+			http.Error(w, `{"type":"error","error":{"type":"not_found_error","message":"Not found"}}`, http.StatusNotFound)
+		}
+		return
+	}
 	var body map[string]any
 	if r.Method == http.MethodPost {
 		if r.Header.Get("Content-Type") != "application/json" {
@@ -311,6 +322,34 @@ func TestOrgAndWorkspaces(t *testing.T) {
 	out, err = runTool(t, "", "anthropic", "workspaces")
 	if err != nil || out != "wrkspc_default Default\nwrkspc_bots Bots\n" {
 		t.Errorf("workspaces: %q, %v", out, err)
+	}
+}
+
+func TestSubjects(t *testing.T) {
+	out, err := runTool(t, subjectsJSON, "subjects")
+	want := "bot 111 sibot-bot@my-sibot-project.iam.gserviceaccount.com\nadmin 222 sibot-admin@my-sibot-project.iam.gserviceaccount.com\n"
+	if err != nil || out != want {
+		t.Errorf("subjects: %q, %v", out, err)
+	}
+}
+
+func TestAdminAPIUnavailable(t *testing.T) {
+	f := setup(t)
+	f.forbidden = true
+	for _, args := range [][]string{{"anthropic", "org"}, {"anthropic", "workspaces"}} {
+		_, err := runTool(t, "", args...)
+		var na unavailableError
+		if !errors.As(err, &na) {
+			t.Errorf("%v: err = %v", args, err)
+		}
+	}
+	_, err := runTool(t, subjectsJSON, "anthropic", "wif", "-project", "my-sibot-project", "-workspace", "wrkspc_bots")
+	var na unavailableError
+	if !errors.As(err, &na) {
+		t.Errorf("wif: err = %v", err)
+	}
+	if len(f.posts) != 0 {
+		t.Errorf("posts: %v", f.posts)
 	}
 }
 

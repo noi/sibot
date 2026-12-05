@@ -16,6 +16,7 @@ const usage = `usage: tool <command> [arguments]
 
   plan <plan.json>    classify a plan (tofu show -json) as none, image or other
   output <name>       print an output of tofu output -json (stdin); nothing if unset
+  subjects            print "<service> <sub> <email>" per service from tofu output -json (stdin)
   anthropic org       print the Anthropic organization's ID
   anthropic workspaces
                       list the organization's workspaces, one "<id> <name>" per line
@@ -24,8 +25,10 @@ const usage = `usage: tool <command> [arguments]
                       for the services in tofu output -json (stdin); print KEY=value
 
 The anthropic commands get an org:admin token from
-ant auth print-credentials --profile <profile> --access-token, and exit with
-status 3 when there is none or the API refuses it.
+ant auth print-credentials --profile <profile> --access-token. They exit with
+status 3 when there is none or the API rejects it (sign in again), and 4 when
+the organization can't use the Admin API (an individual account, or no admin
+role).
 `
 
 func main() {
@@ -35,8 +38,12 @@ func main() {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "tool:", err)
 		var u unauthorizedError
-		if errors.As(err, &u) {
+		var na unavailableError
+		switch {
+		case errors.As(err, &u):
 			os.Exit(3)
+		case errors.As(err, &na):
+			os.Exit(4)
 		}
 		os.Exit(1)
 	}
@@ -78,6 +85,17 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			_, err = fmt.Fprintln(stdout, v)
 		}
 		return err
+	case "subjects":
+		subjects, err := readSubjects(stdin)
+		if err != nil {
+			return err
+		}
+		for _, svc := range services {
+			if _, err := fmt.Fprintf(stdout, "%s %s %s\n", svc, subjects[svc].Sub, subjects[svc].Email); err != nil {
+				return err
+			}
+		}
+		return nil
 	case "anthropic":
 		return runAnthropic(ctx, args[1:], stdin, stdout, stderr)
 	default:

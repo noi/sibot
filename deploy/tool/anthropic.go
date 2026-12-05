@@ -42,6 +42,17 @@ type unauthorizedError struct{ msg string }
 
 func (e unauthorizedError) Error() string { return e.msg }
 
+// unavailableError means a signed-in org:admin token can't use the Admin
+// API: an individual Console account (which must set up an organization
+// first), or a user without the admin role. Signing in again won't help.
+type unavailableError struct{ err error }
+
+func (e unavailableError) Error() string {
+	return "the Admin API isn't available to this sign-in (an individual account, or no admin role): " + e.err.Error()
+}
+
+func (e unavailableError) Unwrap() error { return e.err }
+
 type apiError struct {
 	status       int
 	method, path string
@@ -135,7 +146,7 @@ func (c *adminClient) do(ctx context.Context, method, path string, query url.Val
 		return err
 	}
 	switch {
-	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
+	case resp.StatusCode == http.StatusUnauthorized:
 		return unauthorizedError{fmt.Sprintf("%s %s: %d: %s", method, path, resp.StatusCode, strings.TrimSpace(string(data)))}
 	case resp.StatusCode >= 300:
 		return &apiError{status: resp.StatusCode, method: method, path: path, body: string(data)}
@@ -202,11 +213,17 @@ func (c *adminClient) listWorkspaces(ctx context.Context) ([]workspace, error) {
 	return nil, errors.New("GET /v1/organizations/workspaces: too many pages")
 }
 
+// organizationID is the first call each command makes, so it is where an
+// organization that can't use the Admin API shows: an individual account
+// gets 403 here (and 404 from the federation endpoints).
 func (c *adminClient) organizationID(ctx context.Context) (string, error) {
 	var org struct {
 		ID string `json:"id"`
 	}
 	if err := c.do(ctx, http.MethodGet, "/v1/organizations/me", nil, nil, &org); err != nil {
+		if isStatus(err, http.StatusForbidden) || isStatus(err, http.StatusNotFound) {
+			return "", unavailableError{err}
+		}
 		return "", err
 	}
 	if org.ID == "" {
@@ -468,6 +485,9 @@ func runAnthropic(ctx context.Context, args []string, stdin io.Reader, stdout, l
 		_, err = fmt.Fprintln(stdout, id)
 		return err
 	case "workspaces":
+		if _, err := c.organizationID(ctx); err != nil {
+			return err
+		}
 		list, err := c.listWorkspaces(ctx)
 		if err != nil {
 			return err

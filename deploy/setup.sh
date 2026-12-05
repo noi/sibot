@@ -182,8 +182,8 @@ say "Everything but the two services, which make deploy creates. Check the plan 
 tf apply || die "the apply didn't finish; run make setup again to resume"
 
 step "Master key"
-versions=$(gcloud secrets versions list sibot-master-key --project "$PROJECT" --format='value(name)')
-enabled=$(gcloud secrets versions list sibot-master-key --project "$PROJECT" --filter='state=ENABLED' --format='value(name)')
+versions=$(gcloud secrets versions list sibot-master-key --project "$PROJECT" --format='value(name,state)')
+enabled=$(printf '%s\n' "$versions" | awk 'toupper($2) == "ENABLED"')
 if [ -n "$enabled" ]; then
 	say "sibot-master-key has a value"
 elif [ -n "$versions" ]; then
@@ -197,24 +197,28 @@ else
 fi
 
 step "Anthropic workload identity federation"
-# anthropic_login makes sure the ant profile has an org:admin token and sets
-# org to the organization's ID.
+# anthropic_login makes sure the ant profile has an org:admin token. It
+# returns 1 when the account can't use the Admin API (an individual Console
+# account, or no admin role), which signing in again won't change.
 anthropic_login() {
 	local rc
 	while :; do
-		org=$(tool anthropic org -profile "$ant_profile") && return 0
+		tool anthropic org -profile "$ant_profile" > /dev/null && return 0
 		rc=$?
+		[ "$rc" != 4 ] || return 1
 		[ "$rc" = 3 ] || die "couldn't reach Anthropic's Admin API"
 		say "Sign in to Anthropic as an organization admin (an Admin API key won't do):"
 		say "  $ANT auth login --profile $ant_profile --scope org:admin"
 		confirm "Run it now?" || die "sign in as above, then run make setup again"
 		env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN "$ANT" auth login --profile "$ant_profile" --scope org:admin || true
+		say "(ant may now use $ant_profile by default; switch back with: $ANT profile activate <profile>)"
 	done
 }
-if [ -n "${ANTHROPIC_BOT_RULE_ID:-}" ] && [ -n "${ANTHROPIC_ADMIN_RULE_ID:-}" ] && [ -n "${ANTHROPIC_ORGANIZATION_ID:-}" ]; then
-	say "federation rules: $ANTHROPIC_BOT_RULE_ID (bot), $ANTHROPIC_ADMIN_RULE_ID (admin)"
-else
-	anthropic_login
+
+# anthropic_api makes the issuer, service account and rules through the
+# Admin API.
+anthropic_api() {
+	local workspaces choice ws outputs result key value
 	if [ -z "${ANTHROPIC_WORKSPACE_ID:-}" ]; then
 		workspaces=$(tool anthropic workspaces -profile "$ant_profile") || die "couldn't list the workspaces"
 		say "The workspace the bots' agents, sessions and memory live in:"
@@ -239,6 +243,57 @@ else
 	done << EOF
 $result
 EOF
+}
+
+# anthropic_console is for sign-ins the Admin API won't serve: it prints
+# what the Claude Console's rules need and asks for their IDs.
+anthropic_console() {
+	local outputs subjects svc sub email id
+	outputs=$(tf output -json) || die "tofu output failed"
+	subjects=$(printf '%s' "$outputs" | tool subjects) || die "couldn't read the services' service accounts"
+	say "Anthropic's Admin API isn't open to this sign-in. An individual Console account must set up an"
+	say "organization first (https://platform.claude.com/settings/organization), and only admins may use it."
+	say "Either do that and run make setup again, which then makes everything through the API,"
+	say "or make the rules in the Claude Console now."
+	confirm "Make them in the Console now?" ||
+		die "set up the organization (or sign in as an admin), then run make setup again"
+	say ""
+	say "In the Claude Console, under Workload identity:"
+	say "  - Issuer: https://accounts.google.com, keys by discovery (reuse it if it is there)."
+	say "  - One Anthropic service account for both rules (sibot-$PROJECT, say), in the bots' workspace."
+	say "  - Two federation rules, both: audience https://api.anthropic.com; target that service account;"
+	say "    the bots' workspace; scope workspace:developer. Match the claims sub and email, both, exactly"
+	say "    (never a subject prefix):"
+	while read -r svc sub email; do
+		say "      sibot-$PROJECT-$svc: sub = $sub, email = $email"
+	done << EOF
+$subjects
+EOF
+	open_url "https://platform.claude.com/settings"
+	pause "Press Enter once both rules exist."
+	for svc in bot admin; do
+		while :; do
+			ask id "Rule ID of sibot-$PROJECT-$svc (fdrl_...)"
+			case $id in fdrl_*) break ;; esac
+			say "a rule ID starts with fdrl_"
+		done
+		if [ "$svc" = bot ]; then save ANTHROPIC_BOT_RULE_ID "$id"; else save ANTHROPIC_ADMIN_RULE_ID "$id"; fi
+	done
+	say "The organization ID is on https://platform.claude.com/settings/organization."
+	while :; do
+		ask id "Organization ID"
+		printf '%s\n' "$id" | grep -Eq '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' && break
+		say "an organization ID looks like 00000000-0000-0000-0000-000000000000"
+	done
+	save ANTHROPIC_ORGANIZATION_ID "$id"
+}
+
+if [ -n "${ANTHROPIC_BOT_RULE_ID:-}" ] && [ -n "${ANTHROPIC_ADMIN_RULE_ID:-}" ] && [ -n "${ANTHROPIC_ORGANIZATION_ID:-}" ]; then
+	say "federation rules: $ANTHROPIC_BOT_RULE_ID (bot), $ANTHROPIC_ADMIN_RULE_ID (admin)"
+elif anthropic_login; then
+	anthropic_api
+else
+	anthropic_console
 fi
 cat > deploy/anthropic.auto.tfvars << EOF
 # Written by make setup: each service's Anthropic federation rule. Not committed.

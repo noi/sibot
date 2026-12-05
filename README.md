@@ -274,7 +274,7 @@ make deploy   # every release: builds the checked-out commit and deploys both se
   ```
 
 - **A Google account** that can create projects, and a billing account (`make setup` links an open one, or waits while you create one).
-- **An Anthropic organization** in which you are an admin, and the workspace the bots should use.
+- **An Anthropic organization** in which you are an admin, and the workspace the bots should use. An individual Console account works too, with a few clicks in the Console instead of the Admin API (see step 7 below).
 - This repository, on an up-to-date `main`.
 
 ### `make setup`
@@ -294,6 +294,8 @@ Run it once. It asks for what it needs, and remembers the answers in `deploy/set
    ```
 
    Then you pick the bots' workspace, and it reuses the organization's Google issuer (`https://accounts.google.com`) or makes one, makes the Anthropic service account `sibot-<project>` and adds it to the workspace, and makes one federation rule per service, `sibot-<project>-bot` and `sibot-<project>-admin`, each matching its service's Google service account by both `sub` and `email`. It writes the rules' IDs into `deploy/anthropic.auto.tfvars`. See [Claude API credentials](#claude-api-credentials).
+
+   The Admin API serves only organizations, to their admins: an individual Console account must first set up an organization on its [Organization settings](https://platform.claude.com/settings/organization) page. When the API refuses the sign-in, setup says so and offers the alternative: it prints what the two rules need (the issuer, the audience, and each service's `sub` and `email`), you make them in the Claude Console under Workload identity, and paste their IDs and the organization ID.
 8. **Sign-in to the admin UI.** In a project outside an organization, IAP needs an OAuth client of the project's own, which Google lets you make only in the console: see [the IAP clicks](#the-iap-clicks). In an organization there is nothing to do.
 9. **`deploy/deploy.env`**, the settings `make deploy` reads.
 

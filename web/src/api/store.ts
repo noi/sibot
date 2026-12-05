@@ -34,7 +34,7 @@ export interface DB {
   githubApp: GitHubApp | null
 }
 
-let db: DB = {
+const EMPTY: DB = {
   loaded: false,
   error: null,
   bots: [],
@@ -43,6 +43,8 @@ let db: DB = {
   defaults: null,
   githubApp: null,
 }
+
+let db = EMPTY
 
 const listeners = new Set<() => void>()
 
@@ -137,8 +139,21 @@ function toThread(t: ThreadJSON, bots: Bot[]): Thread {
 
 let reloading: Promise<void> | null = null
 
+// Forgets everything loaded, as a fresh page load would: Storybook calls it
+// before each story so stories don't see each other's data. A reload still
+// in flight is dropped: what it returns is ignored.
+let generation = 0
+
+export function resetDB() {
+  generation++
+  reloading = null
+  update(() => EMPTY)
+}
+
 export function reload(): Promise<void> {
   reloading ??= (async () => {
+    const gen = generation
+    const apply = (fn: (d: DB) => DB) => gen === generation && update(fn)
     try {
       const [bots, threads, settings, defaults, githubApp] = await Promise.all([
         request<Bot[]>("GET", "bots"),
@@ -148,7 +163,7 @@ export function reload(): Promise<void> {
         request<GitHubApp | null>("GET", "github/app"),
       ])
       const bs = bots
-      update((d) => ({
+      apply((d) => ({
         ...d,
         loaded: true,
         error: null,
@@ -159,9 +174,9 @@ export function reload(): Promise<void> {
         githubApp,
       }))
     } catch (e) {
-      update((d) => ({ ...d, loaded: true, error: e instanceof Error ? e.message : String(e) }))
+      apply((d) => ({ ...d, loaded: true, error: e instanceof Error ? e.message : String(e) }))
     } finally {
-      reloading = null
+      if (gen === generation) reloading = null
     }
   })()
   return reloading

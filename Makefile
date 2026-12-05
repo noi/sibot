@@ -28,8 +28,8 @@ WEB_SRC := $(shell find web/src web/public -type f 2> /dev/null) \
 	web/index.html web/package.json web/vite.config.ts web/tsconfig.json \
 	web/tsconfig.app.json web/tsconfig.node.json
 
-.PHONY: help setup deploy teardown web build run bot admin dev-web keygen test test-firestore \
-	lint fmt check tofu-init tofu-plan tofu-apply logs clean
+.PHONY: help setup deploy teardown web build run bot admin dev-web storybook storybook-build keygen \
+	test test-firestore lint fmt check tofu-init tofu-plan tofu-apply logs clean
 
 help: ## List the targets
 	@awk 'BEGIN { FS = ":.*## " } \
@@ -75,6 +75,12 @@ admin: build ## sibot admin: the admin UI and API only
 dev-web: $(WEB_DEPS) ## Vite dev server, proxying /api to SIBOT_ADMIN_ADDR
 	cd web && $(NPM) run dev
 
+storybook: $(WEB_DEPS) ## Storybook on 127.0.0.1:6006: every screen on mock data, no sibot needed
+	cd web && $(NPM) run storybook
+
+storybook-build: $(WEB_DEPS) ## Build Storybook into web/storybook-static; fails when a story doesn't compile
+	cd web && $(NPM) run build-storybook
+
 keygen: ## Write a new master key to SIBOT_MASTER_KEY_FILE; never overwrites
 	@mkdir -p -m 700 "$(dir $(SIBOT_MASTER_KEY_FILE))"
 	$(GO) run ./cmd/sibot keygen -o "$(SIBOT_MASTER_KEY_FILE)"
@@ -96,7 +102,7 @@ fmt: ## gofmt the Go code and tofu fmt deploy/
 	$(GO) fmt ./...
 	$(TOFU) fmt deploy
 
-check: web lint test ## What CI runs, apart from test-firestore
+check: web lint test storybook-build ## What CI runs, apart from test-firestore
 
 ##@ Infrastructure, advanced (make setup and make deploy run these steps themselves)
 
@@ -127,5 +133,5 @@ logs: ## Recent Cloud Run logs of both services (LOG_LIMIT entries each)
 ##@ Cleaning
 
 clean: ## Remove build outputs (never the database, keys or OpenTofu state)
-	rm -rf bin
+	rm -rf bin web/storybook-static
 	find web/dist -mindepth 1 ! -name .gitkeep -delete

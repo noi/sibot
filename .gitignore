@@ -31,6 +31,7 @@ CLAUDE.local.md
 
 # Admin UI (web/)
 web/node_modules/
+web/storybook-static/
 web/dist/*
 !web/dist/.gitkeep
 

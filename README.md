@@ -370,10 +370,11 @@ To deploy from another machine, copy these files, or run `make setup` there and 
 ## Development
 
 ```sh
-make check            # what CI runs: make web, make lint and make test
+make check            # what CI runs: make web, make lint, make test and make storybook-build
 make test-firestore   # the Firestore store's tests, against the emulator
 make fmt              # go fmt ./... and tofu fmt deploy
-make clean            # bin/ and the built UI; never the database, keys or OpenTofu state
+make storybook        # every admin UI screen on mock data, at http://127.0.0.1:6006
+make clean            # bin/, the built UI and Storybook; never the database, keys or OpenTofu state
 ```
 
 `make lint` is `go vet ./...`, `golangci-lint run` (set `GOLANGCI_LINT` to use another binary, e.g. `make lint GOLANGCI_LINT=$HOME/go/bin/golangci-lint`) and the admin UI's `npm run typecheck` and `npm run lint`. `make test` is `go test ./...`. CI runs `make check` and `make test-firestore`, so they can't drift apart.
@@ -386,4 +387,6 @@ npx firebase-tools setup:emulators:firestore
 
 The emulator needs Java 21 or newer, as `java` on `PATH` or named by `JAVA` (for Homebrew's: `make test-firestore JAVA=/opt/homebrew/opt/openjdk@21/bin/java`).
 
-For UI work, run `make run` and, alongside it, `make dev-web` (`npm run dev` in `web/`); Vite proxies `/api` to `SIBOT_ADMIN_ADDR`, `127.0.0.1:8484` unless set.
+For UI work, `make storybook` shows every screen without a running sibot: each story opens the whole admin UI at one page and state (a bot detail tab, an empty list, a load that never finishes, an API error, inputs long enough to break the layout), and [MSW](https://mswjs.io) answers its API calls from made-up data. The toolbar switches between Japanese and English and between light and dark; the viewport button tries phone widths. Saves go to an in-memory copy of the data that the next story starts afresh. `make storybook-build` writes the static Storybook to `web/storybook-static/`, and `make check` runs it so that a story that no longer compiles fails CI; `web/README.md` says where the stories and the mock data live.
+
+To work against a real sibot instead, run `make run` and, alongside it, `make dev-web` (`npm run dev` in `web/`); Vite proxies `/api` to `SIBOT_ADMIN_ADDR`, `127.0.0.1:8484` unless set.

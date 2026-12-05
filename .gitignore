@@ -42,3 +42,6 @@ deploy/.terraform/
 !*.tfvars.example
 deploy/deploy.env
 deploy/backend.hcl
+# make setup's answers, and files the scripts write and then rename
+deploy/setup.env
+deploy/*.new

@@ -28,13 +28,24 @@ WEB_SRC := $(shell find web/src web/public -type f 2> /dev/null) \
 	web/index.html web/package.json web/vite.config.ts web/tsconfig.json \
 	web/tsconfig.app.json web/tsconfig.node.json
 
-.PHONY: help web build run bot admin dev-web keygen test test-firestore lint fmt check \
-	tofu-init tofu-plan tofu-apply deploy logs clean
+.PHONY: help setup deploy teardown web build run bot admin dev-web keygen test test-firestore \
+	lint fmt check tofu-init tofu-plan tofu-apply logs clean
 
 help: ## List the targets
 	@awk 'BEGIN { FS = ":.*## " } \
 		/^##@ / { printf "\n%s\n", substr($$0, 5) } \
 		/^[a-z-]+:.*## / { printf "  %-15s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
+
+##@ Deploying to Google Cloud (see README.md)
+
+setup: ## Once: the Google Cloud base and Anthropic federation; asks as it goes, resumes when run again
+	GO=$(GO) TOFU=$(TOFU) deploy/setup.sh
+
+deploy: ## Build HEAD with Cloud Build (unless built) and deploy both services; the first one creates them
+	GO=$(GO) TOFU=$(TOFU) deploy/deploy.sh
+
+teardown: ## Delete the Google Cloud project, once you type its ID
+	GO=$(GO) TOFU=$(TOFU) deploy/teardown.sh
 
 ##@ Admin UI and binary
 
@@ -87,25 +98,24 @@ fmt: ## gofmt the Go code and tofu fmt deploy/
 
 check: web lint test ## What CI runs, apart from test-firestore
 
-##@ Infrastructure and deploy (see "Deploying to Google Cloud" in README.md)
+##@ Infrastructure, advanced (make setup and make deploy run these steps themselves)
 
+# deploy/tofu.sh bills tofu's API calls to the sibot project, not to the
+# quota project of your Application Default Credentials.
 tofu-init: ## tofu init with the state bucket from TF_STATE_BUCKET or deploy/backend.hcl
 	@if [ -n "$(TF_STATE_BUCKET)" ]; then \
-		set -x; cd deploy && $(TOFU) init -backend-config="bucket=$(TF_STATE_BUCKET)"; \
+		set -x; GO=$(GO) TOFU=$(TOFU) deploy/tofu.sh init -backend-config="bucket=$(TF_STATE_BUCKET)"; \
 	elif [ -f deploy/backend.hcl ]; then \
-		set -x; cd deploy && $(TOFU) init -backend-config=backend.hcl; \
+		set -x; GO=$(GO) TOFU=$(TOFU) deploy/tofu.sh init -backend-config=backend.hcl; \
 	else \
 		echo "tofu-init: set TF_STATE_BUCKET, or write bucket = \"<name>\" to deploy/backend.hcl" >&2; exit 1; \
 	fi
 
-tofu-plan: ## tofu plan
-	cd deploy && $(TOFU) plan $(TOFU_ARGS)
+tofu-plan: ## tofu plan, keeping the deployed image (deploy/image.auto.tfvars)
+	GO=$(GO) TOFU=$(TOFU) deploy/tofu.sh plan $(TOFU_ARGS)
 
-tofu-apply: ## tofu apply: shows the plan and asks before applying
-	cd deploy && $(TOFU) apply $(TOFU_ARGS)
-
-deploy: ## Build the image with Cloud Build and deploy both services
-	deploy/deploy.sh
+tofu-apply: ## tofu apply, keeping the deployed image: shows the plan and asks before applying
+	GO=$(GO) TOFU=$(TOFU) deploy/tofu.sh apply $(TOFU_ARGS)
 
 logs: ## Recent Cloud Run logs of both services (LOG_LIMIT entries each)
 	@[ -f deploy/deploy.env ] || { echo "logs: deploy/deploy.env is missing; see README.md" >&2; exit 1; }

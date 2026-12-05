@@ -22,9 +22,15 @@ variable "deployers" {
 }
 
 variable "image" {
-  description = "The image the services start with. make deploy deploys new ones; OpenTofu leaves them alone after the first apply."
+  description = "The image both services run. Empty until the first make deploy, which creates the services with it; make deploy keeps the deployed image in deploy/image.auto.tfvars so that later applies keep the services."
   type        = string
-  default     = "us-docker.pkg.dev/cloudrun/container/hello"
+  default     = ""
+}
+
+variable "state_bucket" {
+  description = "The GCS bucket holding this module's state (make setup sets it). The deployers may read and write it, since make deploy runs tofu."
+  type        = string
+  default     = ""
 }
 
 variable "firestore_database" {

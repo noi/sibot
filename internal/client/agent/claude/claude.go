@@ -81,6 +81,7 @@ func (c *Client) CreateSession(ctx context.Context, in agent.CreateSessionInput)
 		Agent:         anthropic.BetaSessionNewParamsAgentUnion{OfBetaManagedAgentsAgents: &ref},
 		EnvironmentID: in.EnvironmentID,
 		Metadata:      in.Metadata,
+		VaultIDs:      in.VaultIDs,
 	}
 	if in.Title != "" {
 		p.Title = param.NewOpt(in.Title)

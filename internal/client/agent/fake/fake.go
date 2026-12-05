@@ -15,6 +15,7 @@ import (
 var (
 	_ agent.Client    = (*Client)(nil)
 	_ agent.Resources = (*Client)(nil)
+	_ agent.Vaults    = (*Client)(nil)
 )
 
 // Responder scripts one turn. A nil Responder means Echo. It runs inside
@@ -56,8 +57,9 @@ type Client struct {
 	stores         map[string]agent.MemoryStoreDef
 	archivedStores map[string]bool
 	memories       map[string][]agent.Memory
-	// failCreate makes the next create of this kind ("environment",
-	// "agent", "memory store") fail.
+	vaults         map[string]*Vault
+	// failCreate makes the next create of this kind (see FailNextCreate)
+	// fail.
 	failCreate map[string]error
 }
 
@@ -78,6 +80,7 @@ func New() *Client {
 		stores:         map[string]agent.MemoryStoreDef{},
 		archivedStores: map[string]bool{},
 		memories:       map[string][]agent.Memory{},
+		vaults:         map[string]*Vault{},
 		failCreate:     map[string]error{},
 	}
 }
@@ -493,8 +496,8 @@ func (c *Client) MemoryStore(id string) (def agent.MemoryStoreDef, archived, ok 
 	return def, c.archivedStores[id], ok
 }
 
-// FailNextCreate makes the next create of kind ("environment", "agent" or
-// "memory store") fail with err.
+// FailNextCreate makes the next create of kind ("environment", "agent",
+// "memory store", "vault" or "credential") fail with err.
 func (c *Client) FailNextCreate(kind string, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

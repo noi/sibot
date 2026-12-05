@@ -258,7 +258,8 @@ anthropic_console() {
 	confirm "Make them in the Console now?" ||
 		die "set up the organization (or sign in as an admin), then run make setup again"
 	say ""
-	say "In the Claude Console, under Workload identity:"
+	say "In the Claude Console's Workload identity page (Connect workload makes the first issuer, service account"
+	say "and rule together):"
 	say "  - Issuer: https://accounts.google.com, keys by discovery (reuse it if it is there)."
 	say "  - One Anthropic service account for both rules (sibot-$PROJECT, say), in the bots' workspace."
 	say "  - Two federation rules, both: audience https://api.anthropic.com; target that service account;"
@@ -269,7 +270,7 @@ anthropic_console() {
 	done << EOF
 $subjects
 EOF
-	open_url "https://platform.claude.com/settings"
+	open_url "https://platform.claude.com/keys/workload-identity"
 	pause "Press Enter once both rules exist."
 	for svc in bot admin; do
 		while :; do

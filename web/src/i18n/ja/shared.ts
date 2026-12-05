@@ -56,10 +56,19 @@ export const shared: Record<string, string> = {
   "Not set": "未設定",
   "Bot token": "Bot トークン",
   "App-level token": "App-level トークン",
-  "Bot User OAuth Token (xoxb-…). Leave empty to keep the current one.":
-    "Bot User OAuth Token（xoxb-…）。空欄のままにすると現在のトークンを維持します。",
-  "Socket Mode token with connections:write (xapp-…). Leave empty to keep the current one.":
-    "connections:write を持つ Socket Mode 用トークン（xapp-…）。空欄のままにすると現在のトークンを維持します。",
+  "Bot User OAuth Token (xoxb-…).": "Bot User OAuth Token（xoxb-…）。",
+  "Socket Mode token with connections:write (xapp-…).": "connections:write を持つ Socket Mode 用トークン（xapp-…）。",
+  "Leave empty to keep the current one.": "空欄のままにすると現在の値を維持します。",
+  "Signing secret": "Signing Secret",
+  "Basic Information → App Credentials → Signing Secret. It verifies Slack's requests.":
+    "Basic Information → App Credentials → Signing Secret。Slack からのリクエストの検証に使います。",
+  "The bot token is required.": "Bot トークンは必須です。",
+  "The app-level token is required.": "App-level トークンは必須です。",
+  "The signing secret is required.": "Signing Secret は必須です。",
+  "Bot tokens start with xoxb- (not xapp-).": "Bot トークンは xoxb- で始まります（xapp- ではありません）。",
+  "App-level tokens start with xapp- (not xoxb-).": "App-level トークンは xapp- で始まります（xoxb- ではありません）。",
+  "A signing secret is letters and digits (not a token).": "Signing Secret は英数字です（トークンではありません）。",
+  "The manifest has no request URL": "マニフェストに Request URL がありません",
   "•••••••• (stored, never shown again)": "••••••••（保存済み・再表示されません）",
   "Tokens are encrypted in sibot's database and can only be replaced, not read back.":
     "トークンは sibot のデータベースに暗号化して保存され、置き換えはできますが読み出すことはできません。",
@@ -176,7 +185,7 @@ export const shared: Record<string, string> = {
   "not made yet": "まだ作成されていません",
   "No Slack app yet": "Slack アプリ未設定",
   "Save the Slack tokens first": "先に Slack のトークンを保存してください",
-  "Slack accepts both tokens": "Slack は両方のトークンを受け付けました",
+  "Slack accepts the tokens": "Slack はトークンを受け付けました",
   "Slack rejected the tokens": "Slack がトークンを受け付けませんでした",
   "Tokens ok": "トークンを確認しました",
   App: "アプリ",

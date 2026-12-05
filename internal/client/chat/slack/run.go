@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/slack-go/slack"
 	"github.com/slack-go/slack/slackevents"
 	"github.com/slack-go/slack/socketmode"
 
@@ -35,6 +36,9 @@ func (c *Client) Run(ctx context.Context, h chat.Handler) error {
 	c.botUserID, c.botID = auth.UserID, auth.BotID
 	if u, err := url.Parse(auth.URL); err == nil {
 		c.host = u.Hostname()
+	}
+	if c.events != nil {
+		return c.runHTTP(ctx, h)
 	}
 
 	sm := socketmode.New(c.api)
@@ -143,3 +147,42 @@ func normalize(m chat.Inbound) chat.Inbound {
 // carry the channel type. Group DMs can't be told this way: their IDs start
 // with G, like older private channels.
 func isDMChannel(id string) bool { return strings.HasPrefix(id, "D") }
+
+// runHTTP takes the app's events from c.events until ctx is done: the
+// app's ID, which Slack's requests name, comes from bots.info.
+func (c *Client) runHTTP(ctx context.Context, h chat.Handler) error {
+	bot, err := c.api.GetBotInfoContext(ctx, slack.GetBotInfoParameters{Bot: c.botID})
+	if err != nil {
+		return apiError("bots.info "+c.botID, err)
+	}
+	c.mu.Lock()
+	c.handle = func(m chat.Inbound) { h(ctx, m) }
+	c.mu.Unlock()
+	if err := c.events.add(bot.AppID, c); err != nil {
+		return err
+	}
+	<-ctx.Done()
+	c.events.remove(bot.AppID, c)
+	c.mu.Lock()
+	c.handle = nil
+	c.mu.Unlock()
+	c.inflight.Wait()
+	return nil
+}
+
+// deliver is called by Events, after the request is acked. An event that
+// arrives as Run returns is dropped: Slack doesn't redeliver an acked
+// event, but this only happens when the bot is being stopped.
+func (c *Client) deliver(ev slackevents.EventsAPIEvent) {
+	m, ok := c.toInbound(ev)
+	if !ok {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.handle == nil {
+		return
+	}
+	h := c.handle
+	c.inflight.Go(func() { h(m) })
+}

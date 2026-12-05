@@ -70,6 +70,9 @@ type Config struct {
 	// UI is the built admin UI (web/dist), served at /. Nil serves none.
 	UI     fs.FS
 	Logger *slog.Logger
+	// Slack is how the bots get Slack's events, for the manifest and for
+	// which tokens are required.
+	Slack SlackSetup
 	// StopWait bounds how long deleting a running bot waits for the fleet
 	// to stop it (DefaultStopWait when zero).
 	StopWait time.Duration
@@ -78,6 +81,26 @@ type Config struct {
 }
 
 const DefaultStopWait = 30 * time.Second
+
+// SlackTransport is how the bots get Slack's events.
+type SlackTransport string
+
+const (
+	// SocketMode needs each app's app-level token (xapp-), and no public
+	// URL.
+	SocketMode SlackTransport = "socket"
+	// HTTPEvents is the Events API: Slack posts to the bot service's public
+	// URL, and each app's signing secret verifies the requests.
+	HTTPEvents SlackTransport = "http"
+)
+
+type SlackSetup struct {
+	// Transport is SocketMode when empty.
+	Transport SlackTransport
+	// EventsURL is where Slack sends events with HTTPEvents; empty when
+	// the public URL isn't configured.
+	EventsURL string
+}
 
 func (s *Server) now() time.Time { return s.cfg.Now() }
 
@@ -98,6 +121,9 @@ func New(cfg Config) *Server {
 	}
 	if s.cfg.Now == nil {
 		s.cfg.Now = time.Now
+	}
+	if s.cfg.Slack.Transport == "" {
+		s.cfg.Slack.Transport = SocketMode
 	}
 	s.routes()
 	return s

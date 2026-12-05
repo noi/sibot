@@ -232,7 +232,10 @@ func testSlackTokens(t *testing.T, open Open) {
 		t.Error("SaveSlack without an app ID: no error")
 	}
 	if err := s.SaveSlack(ctx, a.ID, app, store.SlackTokens{BotToken: "xoxb-1"}); err == nil {
-		t.Error("SaveSlack without an app token: no error")
+		t.Error("SaveSlack with neither an app token nor a signing secret: no error")
+	}
+	if err := s.SaveSlack(ctx, a.ID, app, store.SlackTokens{AppToken: "xapp-1", SigningSecret: "s"}); err == nil {
+		t.Error("SaveSlack without a bot token: no error")
 	}
 	if err := s.SaveSlack(ctx, store.NewBotID(), app, tok); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("SaveSlack on a missing bot: err = %v, want ErrNotFound", err)
@@ -244,10 +247,10 @@ func testSlackTokens(t *testing.T, open Open) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !gotApp.UpdatedAt.Equal(t0) {
-		t.Errorf("UpdatedAt = %v, want %v", gotApp.UpdatedAt, t0)
+	if !gotApp.UpdatedAt.Equal(t0) || !gotApp.AppTokenSet || gotApp.SigningSecretSet {
+		t.Errorf("UpdatedAt = %v, AppTokenSet %v, SigningSecretSet %v; want %v, true, false", gotApp.UpdatedAt, gotApp.AppTokenSet, gotApp.SigningSecretSet, t0)
 	}
-	gotApp.UpdatedAt = time.Time{}
+	gotApp.UpdatedAt, gotApp.AppTokenSet = time.Time{}, false
 	if gotApp != app {
 		t.Errorf("GetSlackApp = %+v, want %+v", gotApp, app)
 	}
@@ -272,6 +275,25 @@ func testSlackTokens(t *testing.T, open Open) {
 	}
 	if got, _ := s.GetSlackApp(ctx, a.ID); !got.UpdatedAt.Equal(c.now()) {
 		t.Errorf("UpdatedAt after replacing = %v", got.UpdatedAt)
+	}
+	// A signing secret alone (the Events API) is enough, and replaces
+	// the app token with none.
+	tok3 := store.SlackTokens{BotToken: "xoxb-3", SigningSecret: "8f742231b10e8888abcd99yyyzzz85a5"}
+	if err := s.SaveSlack(ctx, a.ID, app, tok3); err != nil {
+		t.Fatalf("save with a signing secret: %v", err)
+	}
+	if got, err := s.GetSlackTokens(ctx, a.ID); err != nil || got != tok3 {
+		t.Errorf("GetSlackTokens = %+v, %v; want %+v", got, err, tok3)
+	}
+	if got, _ := s.GetSlackApp(ctx, a.ID); got.AppTokenSet || !got.SigningSecretSet {
+		t.Errorf("after saving a signing secret alone: AppTokenSet %v, SigningSecretSet %v", got.AppTokenSet, got.SigningSecretSet)
+	}
+	tok4 := store.SlackTokens{BotToken: "xoxb-4", AppToken: "xapp-4", SigningSecret: "secret4"}
+	if err := s.SaveSlack(ctx, a.ID, app, tok4); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.GetSlackTokens(ctx, a.ID); got != tok4 {
+		t.Errorf("GetSlackTokens = %+v, want %+v", got, tok4)
 	}
 
 	noKey := open(t, Options{Now: c.now})

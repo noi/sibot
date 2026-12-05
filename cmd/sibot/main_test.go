@@ -16,10 +16,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/noi/sibot/internal/admin"
 	"github.com/noi/sibot/internal/bot"
 	agentfake "github.com/noi/sibot/internal/client/agent/fake"
 	"github.com/noi/sibot/internal/client/chat"
 	chatfake "github.com/noi/sibot/internal/client/chat/fake"
+	"github.com/noi/sibot/internal/client/chat/slack"
 	repofake "github.com/noi/sibot/internal/client/repo/fake"
 	"github.com/noi/sibot/internal/fleet"
 	"github.com/noi/sibot/internal/secret"
@@ -279,6 +281,76 @@ func TestRunBotsWaitsForLease(t *testing.T) {
 	}
 	if sts, _ := st.ListBotStatus(context.Background()); sts[b.ID].State != store.Stopped {
 		t.Errorf("status after stopping = %+v", sts[b.ID])
+	}
+}
+
+func TestParseFlagsTransport(t *testing.T) {
+	f, err := parseFlags("run", nil, env(map[string]string{"SIBOT_SLACK_TRANSPORT": "http", "SIBOT_PUBLIC_URL": "https://bot.example.com/"}))
+	if err != nil || f.transport != admin.HTTPEvents || f.slackAddr != defaultSlackAddr || f.publicURL != "https://bot.example.com" {
+		t.Errorf("run over http: %+v, %v", f, err)
+	}
+	f, err = parseFlags("bot", []string{"-slack-addr", ":9999"}, env(map[string]string{"SIBOT_SLACK_TRANSPORT": "http", "SIBOT_PUBLIC_URL": "not checked by bot"}))
+	if err != nil || f.slackAddr != ":9999" || f.publicURL != "" {
+		t.Errorf("bot over http: %+v, %v", f, err)
+	}
+	f, err = parseFlags("admin", nil, env(map[string]string{"SIBOT_SLACK_TRANSPORT": "http"}))
+	if err != nil || f.slackAddr != "" {
+		t.Errorf("admin over http: %+v, %v", f, err)
+	}
+	f, err = parseFlags("run", nil, env(nil))
+	if err != nil || f.transport != admin.SocketMode || f.slackAddr != "" {
+		t.Errorf("default: %+v, %v", f, err)
+	}
+	if _, err := parseFlags("run", []string{"-slack-addr", ":1"}, env(nil)); err == nil {
+		t.Error("-slack-addr with Socket Mode: no error")
+	}
+	for _, bad := range []map[string]string{
+		{"SIBOT_SLACK_TRANSPORT": "webhook"},
+		{"SIBOT_SLACK_TRANSPORT": "http", "SIBOT_PUBLIC_URL": "http://bot.example.com"},
+		{"SIBOT_SLACK_TRANSPORT": "http", "SIBOT_PUBLIC_URL": "bot.example.com"},
+	} {
+		if _, err := parseFlags("admin", nil, env(bad)); err == nil {
+			t.Errorf("%v: no error", bad)
+		}
+	}
+}
+
+// The Slack listener answers Slack and nothing else: not the admin API.
+func TestSlackListenerServesOnlyEvents(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- serveSlack(ctx, deps{slackEvents: slack.NewEvents(slog.New(slog.DiscardHandler)), slackListener: ln, log: slog.New(slog.DiscardHandler)})
+	}()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	base := "http://" + ln.Addr().String()
+	res, err := http.Post(base+"/slack/events", "application/json", strings.NewReader(`{"type":"url_verification","challenge":"abc123"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusOK || string(body) != "abc123" {
+		t.Errorf("url_verification: %d %q", res.StatusCode, body)
+	}
+	for _, path := range []string{"/api/bots", "/", "/api/settings"} {
+		res, err := http.Get(base + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = res.Body.Close()
+		if res.StatusCode != http.StatusNotFound {
+			t.Errorf("GET %s: %d, want 404", path, res.StatusCode)
+		}
 	}
 }
 

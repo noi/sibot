@@ -456,7 +456,6 @@ function SlackTab({ bot }: { bot: Bot }) {
           <CardContent>
             <TokenForm
               credentials={c}
-              requireBoth
               onSave={(v) => perform(() => actions.setSlackTokens(bot.id, v), t("Tokens saved"))}
             />
           </CardContent>
@@ -465,7 +464,7 @@ function SlackTab({ bot }: { bot: Bot }) {
           credentials={c}
           onRetest={async () => {
             const r = await perform(() => actions.testSlack(bot.id))
-            if (r) (r.ok ? toast.success : toast.error)(r.ok ? t("Slack accepts both tokens") : (r.error ?? ""))
+            if (r) (r.ok ? toast.success : toast.error)(r.ok ? t("Slack accepts the tokens") : (r.error ?? ""))
           }}
         />
       </div>

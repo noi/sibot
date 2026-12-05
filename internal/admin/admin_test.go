@@ -34,12 +34,12 @@ import (
 )
 
 type harness struct {
-	t     *testing.T
-	srv   *httptest.Server
-	st    store.Store
-	ag    *agentfake.Client
-	now   time.Time
-	gh    *repofake.Client
+	t   *testing.T
+	srv *httptest.Server
+	st  store.Store
+	ag  *agentfake.Client
+	now time.Time
+	gh  *repofake.Client
 	// verifyErr makes every token check fail.
 	verifyErr error
 
@@ -59,7 +59,7 @@ func (h *harness) chat(botToken string) *chatfake.Client {
 	return c
 }
 
-func newHarness(t *testing.T) *harness {
+func newHarness(t *testing.T, opts ...func(*Config)) *harness {
 	t.Helper()
 	key, _ := secret.Parse(secret.Generate())
 	st, err := sqlite.Open(context.Background(), sqlite.Config{Path: sqlite.Memory, Key: key})
@@ -68,7 +68,7 @@ func newHarness(t *testing.T) *harness {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	h := &harness{t: t, st: st, ag: agentfake.New(), now: time.Now(), gh: repofake.New(), chats: map[string]*chatfake.Client{}}
-	s := New(Config{
+	cfg := Config{
 		Store: st, Manage: manage.New(st, h.ag, h.ag, nil), Repos: repos.New(st, h.gh, h.ag, slog.New(slog.DiscardHandler)),
 		Agent: h.ag, StopWait: 2 * time.Second, Now: func() time.Time { return h.clock() },
 		NewChat: func(tok store.SlackTokens) (chat.Client, error) {
@@ -77,7 +77,11 @@ func newHarness(t *testing.T) *harness {
 			return c, nil
 		},
 		Logger: slog.New(slog.DiscardHandler),
-	})
+	}
+	for _, o := range opts {
+		o(&cfg)
+	}
+	s := New(cfg)
 	h.srv = httptest.NewServer(s)
 	t.Cleanup(h.srv.Close)
 	return h
@@ -623,5 +627,60 @@ func TestGitHub(t *testing.T) {
 	}
 	if code, body := h.do("DELETE", "/api/github/app", nil); code != http.StatusNoContent {
 		t.Errorf("remove: %d %s", code, body)
+	}
+}
+
+// Over the Events API a bot needs a signing secret instead of an app-level
+// token, and the admin UI is told where Slack should send events.
+func TestHTTPEventsTokens(t *testing.T) {
+	h := newHarness(t, func(c *Config) {
+		c.Slack = SlackSetup{Transport: HTTPEvents, EventsURL: "https://bot.example.run.app/slack/events"}
+	})
+	ctx := context.Background()
+	if _, body := h.do("GET", "/api/defaults", nil); !strings.Contains(body, `"slack":{"transport":"http","eventsUrl":"https://bot.example.run.app/slack/events"}`) {
+		t.Errorf("defaults: %s", body)
+	}
+	newBot := func(slack map[string]string) (int, string) {
+		return h.do("POST", "/api/bots", map[string]any{
+			"name": "alpha", "model": "claude-opus-5-5", "tools": []string{"bash"}, "prompt": "Be brief.", "slack": slack,
+		})
+	}
+	if code, body := newBot(map[string]string{"botToken": "xoxb-alpha", "appToken": "xapp-alpha"}); code != http.StatusBadRequest || !strings.Contains(body, "signing secret is required") {
+		t.Errorf("without a signing secret: %d %s", code, body)
+	}
+	code, body := newBot(map[string]string{"botToken": "xoxb-alpha", "signingSecret": "secret1"})
+	if code != http.StatusCreated || !strings.Contains(body, `"appTokenSet":false,"signingSecretSet":true`) {
+		t.Fatalf("with a signing secret: %d %s", code, body)
+	}
+	var b struct{ ID string }
+	_ = json.Unmarshal([]byte(body), &b)
+	if tok, _ := h.st.GetSlackTokens(ctx, b.ID); tok != (store.SlackTokens{BotToken: "xoxb-alpha", SigningSecret: "secret1"}) {
+		t.Errorf("saved %+v", tok)
+	}
+	// A new bot token alone keeps the saved signing secret.
+	if code, body := h.do("PUT", "/api/bots/"+b.ID+"/slack", map[string]string{"botToken": "xoxb-alpha"}); code != http.StatusOK {
+		t.Fatalf("new bot token: %d %s", code, body)
+	}
+	if tok, _ := h.st.GetSlackTokens(ctx, b.ID); tok.SigningSecret != "secret1" {
+		t.Errorf("signing secret after a new bot token: %+v", tok)
+	}
+	if code, body := h.do("PUT", "/api/bots/"+b.ID+"/slack", map[string]string{"botToken": "xoxb-alpha", "signingSecret": "secret2", "appToken": "xapp-alpha"}); code != http.StatusOK || !strings.Contains(body, `"appTokenSet":true,"signingSecretSet":true`) {
+		t.Errorf("all three: %d %s", code, body)
+	}
+}
+
+// Socket Mode, the default, needs the app-level token; an existing bot can
+// keep its saved one.
+func TestSocketModeTokens(t *testing.T) {
+	h := newHarness(t)
+	if _, body := h.do("GET", "/api/defaults", nil); !strings.Contains(body, `"slack":{"transport":"socket","eventsUrl":""}`) {
+		t.Errorf("defaults: %s", body)
+	}
+	if code, body := h.do("POST", "/api/slack/verify", map[string]string{"botToken": "xoxb-alpha", "signingSecret": "s"}); code != http.StatusOK || !strings.Contains(body, "app-level token is required") {
+		t.Errorf("verify without an app token: %d %s", code, body)
+	}
+	id := h.create("alpha")
+	if code, body := h.do("PUT", "/api/bots/"+id+"/slack", map[string]string{"botToken": "xoxb-alpha"}); code != http.StatusOK {
+		t.Errorf("new bot token alone: %d %s", code, body)
 	}
 }

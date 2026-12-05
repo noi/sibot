@@ -47,7 +47,7 @@ go run ./cmd/sibot run          # admin UI on http://127.0.0.1:8484
 
 `sibot run` runs every enabled bot and serves the admin API. It takes `-db url` (or `SIBOT_DB`, default `sibot.db`; see [The database](#the-database)) and `-admin-addr` (or `SIBOT_ADMIN_ADDR`, default `127.0.0.1:8484`). It stops on SIGINT or SIGTERM, after telling the threads with an unfinished turn that the answer was cut off.
 
-Only one sibot may run the bots on a database: Socket Mode spreads an app's events over its connections, so two processes would each answer a random share of the messages. A second `sibot run` on the same database stops with an error.
+Only one sibot may run the bots on a database: Socket Mode spreads an app's events over its connections, and the Events API over whoever answers the URL, so two processes would each answer a share of the messages. A second `sibot run` on the same database stops with an error.
 
 ### One process or two
 
@@ -103,7 +103,7 @@ JSON over HTTP under `/api/` (`internal/admin`), used by the admin UI. Changes m
 | `POST /api/bots/{id}/agent/versions`, `PUT …/agent/pin` | save a version from `baseVersion` (409 if the agent moved on); pin one or follow the latest |
 | `PUT /api/bots/{id}/environment/networking`, `PUT …/memory` | network settings; memory on/off, access and instructions |
 | `GET /api/threads`, `POST /api/threads/{session}/archive` | sessions by thread, newest first (`?botId=`, `?limit=`); end one |
-| `GET`, `PUT /api/settings`; `GET /api/defaults`; `POST /api/slack/verify` | global defaults; what a new bot starts with; check tokens without saving |
+| `GET`, `PUT /api/settings`; `GET /api/defaults`; `POST /api/slack/verify` | global defaults; what a new bot starts with, and how sibot gets Slack's events (for the manifest); check tokens without saving |
 | `GET`, `PUT`, `DELETE /api/github/app`; `PUT …/app/key` | sibot's GitHub App with its installations as GitHub reports them (`null` until one is registered); register or replace it, replace its key, remove it. A key is checked with GitHub before it is saved; another App, or none, is refused (409) while a bot has repositories |
 | `PUT /api/bots/{id}/repositories` | the repositories a bot mounts, checked against the App's installations |
 
@@ -175,13 +175,24 @@ Pass it as a file with `SIBOT_MASTER_KEY_FILE` (systemd `LoadCredential`, Docker
 
 ## Slack app setup
 
-Each bot is its own Slack app: an app has one bot user, and Socket Mode would split one app's events between two bots. The admin UI refuses a second bot on an app another bot already uses. Its new bot form has a "Create the Slack app" button that opens Slack's create-app page with the bot's manifest filled in, so you only pick the workspace and click Create. The bot's Slack app tab has the same button for recreating the app. The manifest itself is under "Show the manifest", to paste by hand (Create New App → From a manifest).
+Each bot is its own Slack app: an app has one bot user, and its events would be split between two bots. The admin UI refuses a second bot on an app another bot already uses. Its new bot form has a "Create the Slack app" button that opens Slack's create-app page with the bot's manifest filled in, so you only pick the workspace and click Create. The bot's Slack app tab has the same button for recreating the app. The manifest itself is under "Show the manifest", to paste by hand (Create New App → From a manifest).
 
-Create the app in a sandbox workspace, not your company's. sibot receives events over Socket Mode, so it needs no public URL.
+Create the app in a sandbox workspace, not your company's.
 
-The manifest sets up everything below except the two tokens, which Slack makes you create by hand: the app token under Basic Information → App-Level Tokens, and the bot token by installing the app (Install App).
+### How sibot gets Slack's events
 
-1. **Socket Mode**: turn it on, and create an App-Level Token with the `connections:write` scope (Basic Information → App-Level Tokens). This is the app token (`xapp-…`).
+`SIBOT_SLACK_TRANSPORT` picks it for the whole process, and the admin UI's manifest and token form follow it:
+
+- `socket` (the default): **Socket Mode**. sibot opens a WebSocket to Slack for each bot, so it needs no public URL: right for running sibot on your own machine, or for trying a change against real Slack without a tunnel. Each app needs an app-level token (`xapp-…`).
+- `http`: the **Events API**. Slack posts each event to `<SIBOT_PUBLIC_URL>/slack/events`, the bot service's public HTTPS URL: right for Cloud Run, where nothing keeps a WebSocket open between requests. Each app needs its signing secret instead of an app-level token.
+
+Over HTTP, one URL takes every bot's events: sibot finds the bot by the request's `api_app_id`, checks Slack's signature (`X-Slack-Signature`, HMAC-SHA256 of the request under the app's signing secret) and that the request is under 5 minutes old, answers 200 at once and handles the event afterwards, so Slack's 3-second deadline is never at risk. An event for an app whose bot isn't running in this process (stopped, still starting, or this instance doesn't hold the lease) gets a 503, and Slack tries again later with the same event ID, which sibot dedupes as before. Slack's `url_verification` request is answered without a signature check: Slack sends it when the app is created from the manifest, before sibot has the app's signing secret, and answering it only echoes the challenge. `sibot run` and `sibot bot` take these requests on their own listener (`-slack-addr`, or `SIBOT_SLACK_ADDR`, default `127.0.0.1:8485`), which serves `/slack/events` and nothing else; the admin listener is unchanged.
+
+### What the manifest sets up
+
+The manifest sets up everything below except the credentials, which Slack makes you copy or create by hand: the app token under Basic Information → App-Level Tokens (Socket Mode) or the Signing Secret under Basic Information → App Credentials (HTTP), and the bot token by installing the app (Install App).
+
+1. **Receiving events**. Socket Mode: turn it on, and create an App-Level Token with the `connections:write` scope (Basic Information → App-Level Tokens). This is the app token (`xapp-…`). HTTP: Socket Mode is off, and Event Subscriptions' Request URL is `<SIBOT_PUBLIC_URL>/slack/events` (without `SIBOT_PUBLIC_URL`, the admin UI warns that the manifest has none; set it under Event Subscriptions by hand). Copy the Signing Secret.
 2. **Bot token scopes** (OAuth & Permissions → Scopes → Bot Token Scopes):
    - `app_mentions:read`: receive mentions
    - `chat:write`: post and update replies
@@ -199,7 +210,7 @@ The manifest sets up everything below except the two tokens, which Slack makes y
 3. **Event subscriptions** (Event Subscriptions → Subscribe to bot events): `app_mention` only. The bot doesn't need the `message.*` events: it reads a thread when it's mentioned. If an older setup subscribed to `message.channels` / `message.groups` / `message.im`, remove them; the bot drops those events, but Slack keeps sending them.
 4. Invite the bot to each channel it should answer in (`/invite @<bot>`), and, unless the bot answers in all its channels, pick the channel on its Access tab.
 
-Scopes and event subscriptions are configured separately: a scope only allows an event, it doesn't subscribe to it, and without the subscription Slack sends nothing. Likewise the two tokens come from different pages and aren't interchangeable; sibot checks their prefixes, then checks both with Slack (`auth.test` and `bots.info` with the bot token, `apps.connections.open` with the app token) before saving them. The tokens are sealed in the database and never shown again.
+Scopes and event subscriptions are configured separately: a scope only allows an event, it doesn't subscribe to it, and without the subscription Slack sends nothing. Likewise the tokens come from different pages and aren't interchangeable; sibot checks their prefixes, then checks them with Slack (`auth.test` and `bots.info` with the bot token, `apps.connections.open` with the app token) before saving them. Slack has no way to check a signing secret: sibot checks that it looks like one, and a wrong one shows up as the bot's events being rejected (logged as `bad signature`). The tokens and the signing secret are sealed in the database and never shown again. Replacing them takes a new bot token; an app token or signing secret left empty keeps the saved one, so moving a bot from one transport to the other needs only the new credential.
 
 The bot answers only mentions in channels, in a thread too, and doesn't answer DMs. It ignores messages from bots (including its own), edits and deletions. It isn't subscribed to channel message events; when mentioned it reads the thread with `conversations.replies`, which is why it still needs `channels:history` / `groups:history`.
 

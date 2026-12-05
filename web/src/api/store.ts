@@ -189,9 +189,12 @@ export async function perform<T>(fn: () => Promise<T>, ok?: string | ((v: T) => 
   }
 }
 
+// Empty appToken or signingSecret keeps the saved one when replacing a
+// bot's tokens.
 export interface Tokens {
   botToken: string
   appToken: string
+  signingSecret: string
 }
 
 export interface NewBot {

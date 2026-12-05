@@ -9,6 +9,7 @@ import { z } from "zod"
 import { ScopeChoice } from "@/components/app/allow-lists"
 import { DefinitionList, Field, Mono, PageHeader } from "@/components/app/common"
 import { ManifestBox, TokenForm } from "@/components/app/slack"
+import { useSlackSetup } from "@/hooks/use-slack-setup"
 import { agentFieldsSchema, type AgentFieldValues } from "@/components/bot/agent"
 import { AgentFields } from "@/components/bot/agent-fields"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -58,6 +59,7 @@ function Stepper({ step }: { step: number }) {
 export function BotNewPage() {
   const navigate = useNavigate()
   const [step, setStep] = useState(0)
+  const http = useSlackSetup().transport === "http"
   const [meta, setMeta] = useState({ name: "", description: "" })
   // The tokens stay in this page until the bot is created; the server checks
   // them again then.
@@ -152,12 +154,26 @@ export function BotNewPage() {
           <CardHeader>
             <CardTitle>{t("Slack app")}</CardTitle>
             <CardDescription>
-              {t(
-                "Create the app with the button, then paste its two tokens. sibot runs auth.test with the bot token to find the workspace.",
-              )}{" "}
+              {http
+                ? t(
+                    "Create the app with the button, then paste its bot token and signing secret. sibot runs auth.test with the bot token to find the workspace.",
+                  )
+                : t(
+                    "Create the app with the button, then paste its two tokens. sibot runs auth.test with the bot token to find the workspace.",
+                  )}{" "}
               {lang === "ja" ? (
+                http ? (
+                  <>
+                    <Mono>app_mention</Mono> イベントのみを使い、Slack がボットサービスの URL に送ります。
+                  </>
+                ) : (
+                  <>
+                    Socket Mode と <Mono>app_mention</Mono> イベントのみを使い、外部には何も公開しません。
+                  </>
+                )
+              ) : http ? (
                 <>
-                  Socket Mode と <Mono>app_mention</Mono> イベントのみを使い、外部には何も公開しません。
+                  The <Mono>app_mention</Mono> event only, which Slack sends to the bot service&apos;s URL.
                 </>
               ) : (
                 <>
@@ -195,7 +211,7 @@ export function BotNewPage() {
                   </div>
                 </>
               ) : (
-                <TokenForm credentials={null} requireBoth submitLabel={t("Verify tokens")} onSave={verify} />
+                <TokenForm credentials={null} submitLabel={t("Verify tokens")} onSave={verify} />
               )}
             </div>
             <div className="flex justify-end gap-2 lg:col-span-2">

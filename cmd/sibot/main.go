@@ -11,8 +11,10 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -48,6 +50,9 @@ flags (each also read from the environment variable shown):
                     (firestore://<project> or firestore://<project>/<database>)
   -admin-addr addr  where the admin UI listens (run, admin); loopback only
                     (SIBOT_ADMIN_ADDR, default 127.0.0.1:8484)
+  -slack-addr addr  where Slack's Events API requests are taken (run, bot;
+                    http transport only), at /slack/events
+                    (SIBOT_SLACK_ADDR, default 127.0.0.1:8485)
 
 environment:
   ANTHROPIC_API_KEY      required by run, bot and admin
@@ -55,6 +60,12 @@ environment:
                          GitHub Enterprise Server, https://host/api/v3)
   SIBOT_MASTER_KEY_FILE  required (or SIBOT_MASTER_KEY): the key that seals
                          the Slack tokens in the database; see keygen
+  SIBOT_SLACK_TRANSPORT  how bots get Slack's events: socket (Socket Mode,
+                         the default) or http (the Events API, which needs a
+                         public HTTPS URL)
+  SIBOT_PUBLIC_URL       with http, the bot service's public base URL (e.g.
+                         https://sibot-bot-xyz.a.run.app): the admin UI puts
+                         <url>/slack/events in each app's manifest
 `
 
 func main() {
@@ -91,10 +102,16 @@ func run(ctx context.Context, args []string, stdout io.Writer, getenv func(strin
 const (
 	defaultDB        = "sibot.db"
 	defaultAdminAddr = "127.0.0.1:8484"
+	defaultSlackAddr = "127.0.0.1:8485"
 )
 
 type runFlags struct {
 	db, adminAddr string
+	// slackAddr is set for a process that takes Slack's HTTP requests.
+	slackAddr string
+	transport admin.SlackTransport
+	// publicURL is the bot service's, for the manifest (http only).
+	publicURL string
 }
 
 // parseFlags reads the flags of cmd (run, bot or admin).
@@ -106,16 +123,45 @@ func parseFlags(cmd string, args []string, getenv func(string) string) (runFlags
 		f.adminAddr = or(getenv("SIBOT_ADMIN_ADDR"), defaultAdminAddr)
 		fs.StringVar(&f.adminAddr, "admin-addr", f.adminAddr, "admin UI address (loopback only)")
 	}
+	f.transport = admin.SlackTransport(or(getenv("SIBOT_SLACK_TRANSPORT"), string(admin.SocketMode)))
+	if f.transport != admin.SocketMode && f.transport != admin.HTTPEvents {
+		return runFlags{}, fmt.Errorf("SIBOT_SLACK_TRANSPORT %q: want socket or http", f.transport)
+	}
+	if f.transport == admin.HTTPEvents && cmd != "admin" {
+		f.slackAddr = or(getenv("SIBOT_SLACK_ADDR"), defaultSlackAddr)
+		fs.StringVar(&f.slackAddr, "slack-addr", f.slackAddr, "where Slack's Events API requests are taken")
+	}
 	if err := fs.Parse(args); err != nil {
 		return runFlags{}, err
 	}
 	if fs.NArg() > 0 {
 		return runFlags{}, fmt.Errorf("%s: unexpected argument %q", cmd, fs.Arg(0))
 	}
+	if f.transport == admin.HTTPEvents && cmd != "bot" {
+		u, err := checkPublicURL(getenv("SIBOT_PUBLIC_URL"))
+		if err != nil {
+			return runFlags{}, err
+		}
+		f.publicURL = u
+	}
 	if f.adminAddr != "" {
 		return f, admin.CheckAddr(f.adminAddr)
 	}
 	return f, nil
+}
+
+// checkPublicURL accepts an https URL, which is all Slack sends events to,
+// and drops a trailing slash. Empty is allowed: the admin UI then says the
+// manifest can't name the request URL.
+func checkPublicURL(raw string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.RawQuery != "" || u.Fragment != "" {
+		return "", fmt.Errorf("SIBOT_PUBLIC_URL %q: want https://host, the bot service's public URL", raw)
+	}
+	return strings.TrimSuffix(u.String(), "/"), nil
 }
 
 func or(s, def string) string {
@@ -147,35 +193,63 @@ func serveCmd(ctx context.Context, cmd string, args []string, getenv func(string
 	defer func() { _ = st.Close() }()
 	cl := claude.New(claude.Config{APIKey: getenv("ANTHROPIC_API_KEY")})
 	gh := github.New(github.Config{BaseURL: getenv("SIBOT_GITHUB_API_URL")})
-	d := deps{store: st, api: cl, agent: cl, github: gh, newChat: slackClient(log), log: log}
+	d := deps{store: st, api: cl, agent: cl, github: gh, log: log}
+	d.slackSetup = admin.SlackSetup{Transport: f.transport}
+	if f.publicURL != "" {
+		d.slackSetup.EventsURL = f.publicURL + slack.EventsPath
+	}
+	var events *slack.Events
+	if f.transport == admin.HTTPEvents {
+		events = slack.NewEvents(log)
+		d.slackEvents = events
+	}
+	d.newChat = slackClient(log, events)
+
+	var lease store.Lease
+	if cmd == "run" {
+		if lease, err = st.AcquireLease(ctx); err != nil {
+			return err
+		}
+		defer func() { _ = lease.Release(context.WithoutCancel(ctx)) }()
+	}
+	var listeners []net.Listener
+	defer func() {
+		for _, ln := range listeners {
+			_ = ln.Close()
+		}
+	}()
+	listen := func(addr string) (net.Listener, error) {
+		ln, err := net.Listen("tcp", addr)
+		if err == nil {
+			listeners = append(listeners, ln)
+		}
+		return ln, err
+	}
+	if f.adminAddr != "" {
+		if d.listener, err = listen(f.adminAddr); err != nil {
+			return err
+		}
+	}
+	if f.slackAddr != "" {
+		if d.slackListener, err = listen(f.slackAddr); err != nil {
+			return err
+		}
+	}
 
 	switch cmd {
 	case "bot":
 		return runBots(ctx, d)
 	case "admin":
-		ln, err := net.Listen("tcp", f.adminAddr)
-		if err != nil {
-			return err
-		}
-		d.listener = ln
 		return serveAdmin(ctx, d)
 	}
-	lease, err := st.AcquireLease(ctx)
-	if err != nil {
-		return err
-	}
-	ln, err := net.Listen("tcp", f.adminAddr)
-	if err != nil {
-		_ = lease.Release(context.WithoutCancel(ctx))
-		return err
-	}
-	d.listener = ln
 	return serve(ctx, d, lease)
 }
 
-func slackClient(log *slog.Logger) func(store.SlackTokens) (chat.Client, error) {
+// slackClient makes a Slack client for a bot's tokens: over Socket Mode, or
+// over HTTP through events when it is set.
+func slackClient(log *slog.Logger, events *slack.Events) func(store.SlackTokens) (chat.Client, error) {
 	return func(t store.SlackTokens) (chat.Client, error) {
-		return slack.New(slack.Config{BotToken: t.BotToken, AppToken: t.AppToken, Logger: log})
+		return slack.New(slack.Config{BotToken: t.BotToken, AppToken: t.AppToken, SigningSecret: t.SigningSecret, Events: events, Logger: log})
 	}
 }
 
@@ -186,7 +260,12 @@ type deps struct {
 	github   repo.Client
 	newChat  func(store.SlackTokens) (chat.Client, error)
 	listener net.Listener
-	log      *slog.Logger
+	// slackEvents takes Slack's Events API requests on slackListener (http
+	// transport only).
+	slackEvents   *slack.Events
+	slackListener net.Listener
+	slackSetup    admin.SlackSetup
+	log           *slog.Logger
 	// fleet adjusts the fleet's config (tests shorten its intervals).
 	fleet func(*fleet.Config)
 	// leaseRetry is how often runBots tries for the lease while another
@@ -212,8 +291,13 @@ func serve(ctx context.Context, d deps, lease store.Lease) error {
 	}()
 	fleetDone := make(chan error, 1)
 	go func() { fleetDone <- runFleet(ctx, d) }()
+	slackDone := make(chan error, 1)
+	go func() { slackDone <- serveSlack(ctx, d) }()
 	err := serveAdmin(ctx, d)
 	cancel()
+	if serr := <-slackDone; err == nil {
+		err = serr
+	}
 	if ferr := <-fleetDone; err == nil {
 		err = ferr
 	}
@@ -224,6 +308,19 @@ func serve(ctx context.Context, d deps, lease store.Lease) error {
 // done. Another process holding it (the previous revision, during a
 // deploy) is waited out.
 func runBots(ctx context.Context, d deps) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	slackDone := make(chan error, 1)
+	go func() { slackDone <- serveSlack(ctx, d) }()
+	err := runBotsUnderLease(ctx, d)
+	cancel()
+	if serr := <-slackDone; err == nil {
+		err = serr
+	}
+	return err
+}
+
+func runBotsUnderLease(ctx context.Context, d deps) error {
 	retry := d.leaseRetry
 	if retry <= 0 {
 		retry = defaultLeaseRetry
@@ -298,6 +395,7 @@ func serveAdmin(ctx context.Context, d deps) error {
 	srv := &http.Server{
 		Handler: admin.New(admin.Config{
 			Store: d.store, Manage: mg, Repos: rp, Agent: d.agent, NewChat: d.newChat, UI: ui, Logger: d.log,
+			Slack: d.slackSetup,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       time.Minute,
@@ -306,10 +404,34 @@ func serveAdmin(ctx context.Context, d deps) error {
 		WriteTimeout: 2 * time.Minute,
 		IdleTimeout:  2 * time.Minute,
 	}
-	srvDone := make(chan error, 1)
-	go func() { srvDone <- srv.Serve(d.listener) }()
 	d.log.InfoContext(ctx, "sibot: admin UI", "url", "http://"+d.listener.Addr().String())
+	return serveHTTP(ctx, "admin server", srv, d.listener)
+}
 
+// serveSlack takes Slack's Events API requests on d.slackListener until ctx
+// is done; it returns at once without one (Socket Mode). The listener is
+// its own, apart from the admin's, and serves nothing else.
+func serveSlack(ctx context.Context, d deps) error {
+	if d.slackListener == nil {
+		return nil
+	}
+	mux := http.NewServeMux()
+	mux.Handle("POST "+slack.EventsPath, d.slackEvents)
+	srv := &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+	}
+	d.log.InfoContext(ctx, "sibot: Slack events", "url", "http://"+d.slackListener.Addr().String()+slack.EventsPath)
+	return serveHTTP(ctx, "Slack events server", srv, d.slackListener)
+}
+
+// serveHTTP serves on ln until ctx is done, then shuts srv down.
+func serveHTTP(ctx context.Context, name string, srv *http.Server, ln net.Listener) error {
+	srvDone := make(chan error, 1)
+	go func() { srvDone <- srv.Serve(ln) }()
 	var srvErr error
 	select {
 	case <-ctx.Done():
@@ -319,7 +441,7 @@ func serveAdmin(ctx context.Context, d deps) error {
 	defer cancel()
 	_ = srv.Shutdown(sctx)
 	if srvErr != nil && !errors.Is(srvErr, http.ErrServerClosed) {
-		return fmt.Errorf("admin server: %w", srvErr)
+		return fmt.Errorf("%s: %w", name, srvErr)
 	}
 	return nil
 }

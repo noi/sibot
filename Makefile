@@ -15,8 +15,26 @@ GOLANGCI_LINT ?= golangci-lint
 ARGS ?=
 # Where keygen writes a new master key.
 SIBOT_MASTER_KEY_FILE ?= $(HOME)/.config/sibot/master.key
+# Where admin-cloud listens: not 8484, which a local sibot run may hold.
+ADMIN_CLOUD_ADDR ?= 127.0.0.1:8486
+# The gcloud config holding admin-cloud's Application Default Credentials,
+# which impersonate sibot-admin. Your own (~/.config/gcloud), which OpenTofu
+# uses, are left alone.
+ADMIN_CLOUD_GCLOUD_CONFIG ?= $(HOME)/.config/sibot/gcloud
+ADMIN_ENV_CHECK = [ -f deploy/admin.env ] || { echo "$@: deploy/admin.env is missing; make it with: (cd deploy && tofu output -raw admin_env > admin.env)" >&2; exit 1; }
 # Extra flags for tofu-plan and tofu-apply, e.g. TOFU_ARGS=-target=<resource>.
 TOFU_ARGS ?=
+# What admin-cloud needs and nothing that bills by the hour: the APIs,
+# Firestore, the master key's secret, the service accounts and their IAM.
+# The Cloud Run services, image repository and build bucket are left out.
+LOCAL_ADMIN_TARGETS := \
+	google_project_iam_member.firestore \
+	google_secret_manager_secret_iam_member.master_key \
+	google_service_account_iam_member.local_admins \
+	google_firestore_field.seen_events_ttl \
+	google_firestore_index.threads_idle \
+	google_firestore_index.threads_by_bot \
+	google_firestore_index.seen_events_by_bot
 # The GCS bucket holding OpenTofu's state; else deploy/backend.hcl names it.
 TF_STATE_BUCKET ?=
 # Log entries per service for logs.
@@ -28,13 +46,13 @@ WEB_SRC := $(shell find web/src web/public -type f 2> /dev/null) \
 	web/index.html web/package.json web/vite.config.ts web/tsconfig.json \
 	web/tsconfig.app.json web/tsconfig.node.json
 
-.PHONY: help web build run bot admin dev-web keygen test test-firestore lint fmt check \
-	tofu-init tofu-plan tofu-apply deploy logs clean
+.PHONY: help web build run bot admin admin-cloud-login admin-cloud dev-web keygen test test-firestore lint fmt check \
+	tofu-init tofu-plan tofu-apply tofu-apply-local deploy logs clean
 
 help: ## List the targets
 	@awk 'BEGIN { FS = ":.*## " } \
 		/^##@ / { printf "\n%s\n", substr($$0, 5) } \
-		/^[a-z-]+:.*## / { printf "  %-15s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
+		/^[a-z-]+:.*## / { printf "  %-17s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
 
 ##@ Admin UI and binary
 
@@ -60,6 +78,26 @@ bot: build ## sibot bot: the bots only
 
 admin: build ## sibot admin: the admin UI and API only
 	./$(BIN) admin $(ARGS)
+
+admin-cloud-login: ## Sign in for admin-cloud: credentials that impersonate sibot-admin, apart from your own
+	@$(ADMIN_ENV_CHECK)
+	@. deploy/admin.env && mkdir -p -m 700 "$(ADMIN_CLOUD_GCLOUD_CONFIG)" && \
+	CLOUDSDK_CONFIG="$(ADMIN_CLOUD_GCLOUD_CONFIG)" gcloud auth application-default login \
+		--impersonate-service-account="$$ADMIN_SERVICE_ACCOUNT"
+
+# Everything comes from deploy/admin.env and the credentials admin-cloud-login
+# made, so a local database's key or an API key in the environment is
+# dropped rather than mixed in.
+admin-cloud: build ## sibot admin on this machine against the cloud's Firestore, as sibot-admin (deploy/admin.env)
+	@$(ADMIN_ENV_CHECK)
+	@unset SIBOT_MASTER_KEY_FILE SIBOT_MASTER_KEY SIBOT_ADMIN_ADDR SIBOT_PUBLIC_URL K_SERVICE \
+		ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_PROFILE ANTHROPIC_IDENTITY_TOKEN ANTHROPIC_IDENTITY_TOKEN_FILE && \
+	set -a && . deploy/admin.env && set +a && \
+	export GOOGLE_APPLICATION_CREDENTIALS="$(ADMIN_CLOUD_GCLOUD_CONFIG)/application_default_credentials.json" && \
+	if ! grep -qs "serviceAccounts/$$ADMIN_SERVICE_ACCOUNT:" "$$GOOGLE_APPLICATION_CREDENTIALS"; then \
+		echo "admin-cloud: no credentials that impersonate $$ADMIN_SERVICE_ACCOUNT in $(ADMIN_CLOUD_GCLOUD_CONFIG); run make admin-cloud-login" >&2; exit 1; \
+	fi && \
+	exec ./$(BIN) admin -admin-addr $(ADMIN_CLOUD_ADDR) $(ARGS)
 
 dev-web: $(WEB_DEPS) ## Vite dev server, proxying /api to SIBOT_ADMIN_ADDR
 	cd web && $(NPM) run dev
@@ -103,6 +141,9 @@ tofu-plan: ## tofu plan
 
 tofu-apply: ## tofu apply: shows the plan and asks before applying
 	cd deploy && $(TOFU) apply $(TOFU_ARGS)
+
+tofu-apply-local: ## tofu apply of only what admin-cloud needs (no Cloud Run services)
+	cd deploy && $(TOFU) apply $(addprefix -target=,$(LOCAL_ADMIN_TARGETS)) $(TOFU_ARGS)
 
 deploy: ## Build the image with Cloud Build and deploy both services
 	deploy/deploy.sh

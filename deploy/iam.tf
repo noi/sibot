@@ -45,3 +45,16 @@ resource "google_secret_manager_secret_iam_member" "master_key" {
   role      = "roles/secretmanager.secretAccessor"
   member    = each.value
 }
+
+# make admin-cloud runs the admin UI on a person's machine as sibot-admin,
+# through Application Default Credentials that impersonate it: access tokens
+# for Firestore and Secret Manager, and an ID token for Anthropic's federation.
+# Token Creator on this one service account is all it takes; nothing is
+# granted on the project.
+resource "google_service_account_iam_member" "local_admins" {
+  for_each = toset(var.local_admins)
+
+  service_account_id = google_service_account.admin.name
+  role               = "roles/iam.serviceAccountTokenCreator"
+  member             = each.value
+}

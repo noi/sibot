@@ -62,10 +62,13 @@ environment:
                          ANTHROPIC_FEDERATION_RULE_ID, ANTHROPIC_ORGANIZATION_ID,
                          ANTHROPIC_IDENTITY_TOKEN_FILE (or _TOKEN), and
                          optionally ANTHROPIC_SERVICE_ACCOUNT_ID and
-                         ANTHROPIC_WORKSPACE_ID. On Cloud Run the identity token
-                         comes from the metadata server when no token is given
-                         (audience https://api.anthropic.com, or
-                         SIBOT_ANTHROPIC_AUDIENCE)
+                         ANTHROPIC_WORKSPACE_ID. When no token is given, sibot
+                         gets a Google identity token (audience
+                         https://api.anthropic.com, or SIBOT_ANTHROPIC_AUDIENCE):
+                         on Cloud Run from the metadata server, elsewhere from
+                         Application Default Credentials that impersonate a
+                         service account (gcloud auth application-default login
+                         --impersonate-service-account=<email>)
   K_SERVICE, PORT        set by Cloud Run: a service then listens on $PORT on
                          every interface; -admin-addr and -slack-addr don't
                          apply
@@ -74,8 +77,12 @@ environment:
                          services/<service>
   SIBOT_GITHUB_API_URL   GitHub's API (default https://api.github.com; for
                          GitHub Enterprise Server, https://host/api/v3)
-  SIBOT_MASTER_KEY_FILE  required (or SIBOT_MASTER_KEY): the key that seals
-                         the Slack tokens in the database; see keygen
+  SIBOT_MASTER_KEY_FILE  required, or SIBOT_MASTER_KEY, or
+                         SIBOT_MASTER_KEY_SECRET (exactly one): the key that
+                         seals the Slack tokens in the database; see keygen.
+                         SIBOT_MASTER_KEY_SECRET names a Secret Manager secret
+                         version (projects/<project>/secrets/<secret>/versions/
+                         latest), read with Application Default Credentials
   SIBOT_SLACK_TRANSPORT  how bots get Slack's events: socket (Socket Mode,
                          the default) or http (the Events API, which needs a
                          public HTTPS URL)
@@ -216,7 +223,7 @@ func serveCmd(ctx context.Context, cmd string, args []string, getenv func(string
 	if err != nil {
 		return err
 	}
-	key, err := secret.Load(getenv)
+	key, err := secret.Load(ctx, getenv, gcp.SecretManager{}.AccessSecretVersion)
 	if err != nil {
 		return err
 	}
@@ -296,11 +303,13 @@ func serveCmd(ctx context.Context, cmd string, args []string, getenv func(string
 const anthropicAudience = "https://api.anthropic.com"
 
 // claudeConfig leaves the Claude API's credentials to the SDK (an API key,
-// a profile, or federation with an identity token file), except on Cloud
-// Run with a federation rule and no other credential: there the identity
-// token comes from the metadata server, fresh for each exchange.
+// a profile, or federation with an identity token file), except with a
+// federation rule and no other credential: then the identity token comes
+// from the metadata server on Cloud Run, and elsewhere (make admin-cloud)
+// from Application Default Credentials that impersonate a service account,
+// fresh for each exchange.
 func claudeConfig(getenv func(string) string) (claude.Config, error) {
-	if getenv("K_SERVICE") == "" || getenv("ANTHROPIC_FEDERATION_RULE_ID") == "" ||
+	if getenv("ANTHROPIC_FEDERATION_RULE_ID") == "" ||
 		getenv("ANTHROPIC_API_KEY") != "" || getenv("ANTHROPIC_AUTH_TOKEN") != "" || getenv("ANTHROPIC_PROFILE") != "" ||
 		getenv("ANTHROPIC_IDENTITY_TOKEN_FILE") != "" || getenv("ANTHROPIC_IDENTITY_TOKEN") != "" {
 		return claude.Config{}, nil
@@ -308,10 +317,14 @@ func claudeConfig(getenv func(string) string) (claude.Config, error) {
 	if getenv("ANTHROPIC_ORGANIZATION_ID") == "" {
 		return claude.Config{}, errors.New("ANTHROPIC_FEDERATION_RULE_ID is set but ANTHROPIC_ORGANIZATION_ID isn't")
 	}
-	md := gcp.Metadata{Host: getenv("GCE_METADATA_HOST")}
+	audience := or(getenv("SIBOT_ANTHROPIC_AUDIENCE"), anthropicAudience)
+	identityToken := gcp.ImpersonatedADC{}.IdentityToken
+	if getenv("K_SERVICE") != "" {
+		identityToken = gcp.Metadata{Host: getenv("GCE_METADATA_HOST")}.IdentityToken
+	}
 	return claude.Config{Federation: &claude.Federation{
 		IdentityToken: func(ctx context.Context) (string, error) {
-			return md.IdentityToken(ctx, or(getenv("SIBOT_ANTHROPIC_AUDIENCE"), anthropicAudience))
+			return identityToken(ctx, audience)
 		},
 		RuleID:           getenv("ANTHROPIC_FEDERATION_RULE_ID"),
 		OrganizationID:   getenv("ANTHROPIC_ORGANIZATION_ID"),

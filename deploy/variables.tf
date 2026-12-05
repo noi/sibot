@@ -10,7 +10,13 @@ variable "region" {
 }
 
 variable "admin_members" {
-  description = "Who may open the admin UI through IAP, as IAM members (user:alice@example.com, group:sibot-admins@example.com)."
+  description = "Who may open the deployed admin service through IAP (optional; local_admins run it on their machines instead), as IAM members (user:alice@example.com, group:sibot-admins@example.com)."
+  type        = list(string)
+  default     = []
+}
+
+variable "local_admins" {
+  description = "Who may run the admin UI on their own machine (make admin-cloud) as the sibot-admin service account, as IAM members (user:alice@example.com). They get roles/iam.serviceAccountTokenCreator on sibot-admin alone, so they can do what it can: read and write Firestore, read the master key, and call Claude under its federation rule."
   type        = list(string)
   default     = []
 }

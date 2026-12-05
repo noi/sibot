@@ -132,10 +132,14 @@ type botJSON struct {
 }
 
 func (s *Server) botView(ctx context.Context, b store.Bot) botJSON {
-	st := s.cfg.Fleet.Status(b.ID)
+	return s.botViewWith(ctx, b, s.statuses(ctx))
+}
+
+func (s *Server) botViewWith(ctx context.Context, b store.Bot, statuses map[string]store.BotStatus) botJSON {
+	state, msg := s.botStatus(b, statuses)
 	v := botJSON{
 		ID: b.ID, Name: b.Name, Description: b.Description, Enabled: b.Enabled,
-		Status: string(st.State), StatusMessage: st.Message,
+		Status: string(state), StatusMessage: msg,
 		Complete:     b.AgentID != "" && b.EnvironmentID != "" && b.MemoryStoreID != "",
 		ChannelScope: b.ChannelScope,
 		Channels:     []channelJSON{},

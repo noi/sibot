@@ -57,6 +57,8 @@ func Run(t *testing.T, nb NewBackend) {
 		{"GitHubApp", testGitHubApp},
 		{"Repositories", testRepositories},
 		{"Lease", testLease},
+		{"BotStatus", testBotStatus},
+		{"WatchChanges", testWatchChanges},
 		{"SharedData", testSharedData},
 	}
 	for _, tt := range tests {

@@ -2,16 +2,16 @@
 
 sibot = **S**lack **I**ntelligence **Bot**: Slack bots that talk to Claude Managed Agents.
 
-One sibot process runs any number of bots. Each bot is its own Slack app, with its own Claude agent, environment and memory store, and is set up in the admin UI that sibot serves.
+One sibot runs any number of bots, in one process or as a bot service and an admin service. Each bot is its own Slack app, with its own Claude agent, environment and memory store, and is set up in the admin UI that sibot serves.
 
 Mention a bot to start a session in a thread; later mentions in that thread continue the same session (one session per thread). The bot answers only when mentioned, but it reads the thread, so a mention can refer to what others wrote there, and it reads the Slack messages a mention links to.
 
 ## Layout
 
 ```
-cmd/sibot/              subcommands: run / keygen
+cmd/sibot/              subcommands: run / bot / admin / keygen
 internal/admin/         the admin API (HTTP, loopback only)
-internal/fleet/         runs every enabled bot in the database, each on its own Slack connection
+internal/fleet/         runs every enabled bot in the database, each on its own Slack connection, following the store
 internal/manage/        creates, edits and deletes bots with their agent, environment and memory store
   prompts/              the default prompt and sibot's fixed part of every system prompt
 internal/bot/           thread mode: mention → session → streamed reply; idle archive
@@ -49,6 +49,19 @@ go run ./cmd/sibot run          # admin UI on http://127.0.0.1:8484
 
 Only one sibot may run the bots on a database: Socket Mode spreads an app's events over its connections, so two processes would each answer a random share of the messages. A second `sibot run` on the same database stops with an error.
 
+### One process or two
+
+`sibot run` is the bot service and the admin service in one process, for running on one machine. They can also run apart, on one database:
+
+```sh
+go run ./cmd/sibot bot     # runs the bots; no listener
+go run ./cmd/sibot admin   # the admin UI and API
+```
+
+The two talk only through the database. The admin service saves what should be (a bot enabled or not, its tokens, channels, users and settings) and never touches a running bot; the bot service watches the database and brings the running bots in line within a second or two, reconnecting a bot whose tokens were replaced and applying anything else without reconnecting. It writes each bot's state back (running, starting, error and why), and refreshes it every 30 seconds; the admin UI shows an enabled bot as starting while no fresh report says it runs. Deleting a running bot disables it first and waits up to 30 seconds for it to stop, so its turns can wrap up before its sessions are archived.
+
+`sibot bot` takes the lease (below) before running any bot. While another process holds it, as the old revision does during a deploy, it waits and tries again every 5 seconds; if it loses the lease, it stops the bots and waits again. `sibot run` refuses to start instead.
+
 ### The database
 
 `-db` / `SIBOT_DB` names where sibot keeps its state:
@@ -83,8 +96,8 @@ JSON over HTTP under `/api/` (`internal/admin`), used by the admin UI. Changes m
 | `GET /api/bots`, `POST /api/bots` | list bots (asks the Claude API about each); create one (tokens are checked before anything is made) |
 | `GET /api/status` | each bot's running state alone, for polling |
 | `GET`, `PATCH`, `DELETE /api/bots/{id}` | read, rename or set the idle archive, delete (`?deleteMemory=true` also deletes the memory store) |
-| `POST /api/bots/{id}/start`, `/stop`, `/repair` | run or stop the bot; finish its Claude resources |
-| `PUT /api/bots/{id}/slack`, `POST …/slack/test` | replace the tokens (the bot reconnects); check the saved ones |
+| `POST /api/bots/{id}/start`, `/stop`, `/repair` | run or stop the bot (within seconds: see [One process or two](#one-process-or-two)); finish its Claude resources |
+| `PUT /api/bots/{id}/slack`, `POST …/slack/test` | replace the tokens (a running bot reconnects); check the saved ones |
 | `PUT /api/bots/{id}/channels`, `/users` | where it answers, and whom: `{"scope": "all" \| "listed", "channels": […]}` (`"users"` for users) |
 | `GET /api/bots/{id}/slack/channels`, `…/slack/users` | what the bot's Slack app lists, to pick from: the channels it is a member of, and the workspace's people (no bots, apps or deactivated accounts). Kept for a minute; `?reload=true` lists again once the copy is 10 s old |
 | `POST /api/bots/{id}/agent/versions`, `PUT …/agent/pin` | save a version from `baseVersion` (409 if the agent moved on); pin one or follow the latest |

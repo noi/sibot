@@ -8,7 +8,6 @@
 package admin
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,24 +17,14 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/noi/sibot/internal/client/agent"
 	"github.com/noi/sibot/internal/client/chat"
-	"github.com/noi/sibot/internal/fleet"
 	"github.com/noi/sibot/internal/manage"
 	"github.com/noi/sibot/internal/repos"
 	"github.com/noi/sibot/internal/store"
 )
-
-// Fleet is the part of *fleet.Fleet the API uses.
-type Fleet interface {
-	Start(id string) error
-	Stop(id string)
-	Reload(ctx context.Context, id string) error
-	Status(id string) fleet.Status
-}
-
-var _ Fleet = (*fleet.Fleet)(nil)
 
 // Action names what a request does, for Authorize, and later for the audit
 // log.
@@ -70,7 +59,6 @@ type Config struct {
 	Store  store.Store
 	Manage *manage.Service
 	Repos  *repos.Service
-	Fleet  Fleet
 	// Agent archives sessions.
 	Agent agent.Client
 	// NewChat builds a client for a pair of Slack tokens, to verify them.
@@ -82,7 +70,16 @@ type Config struct {
 	// UI is the built admin UI (web/dist), served at /. Nil serves none.
 	UI     fs.FS
 	Logger *slog.Logger
+	// StopWait bounds how long deleting a running bot waits for the fleet
+	// to stop it (DefaultStopWait when zero).
+	StopWait time.Duration
+	// Now defaults to time.Now.
+	Now func() time.Time
 }
+
+const DefaultStopWait = 30 * time.Second
+
+func (s *Server) now() time.Time { return s.cfg.Now() }
 
 type Server struct {
 	cfg Config
@@ -95,6 +92,12 @@ func New(cfg Config) *Server {
 	s := &Server{cfg: cfg, log: cfg.Logger, mux: http.NewServeMux(), dir: newDirectory()}
 	if s.log == nil {
 		s.log = slog.Default()
+	}
+	if s.cfg.StopWait <= 0 {
+		s.cfg.StopWait = DefaultStopWait
+	}
+	if s.cfg.Now == nil {
+		s.cfg.Now = time.Now
 	}
 	s.routes()
 	return s

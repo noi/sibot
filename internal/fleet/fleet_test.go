@@ -3,6 +3,7 @@ package fleet
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -39,7 +40,7 @@ func newHarness(t *testing.T) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, err := sqlite.Open(context.Background(), sqlite.Config{Path: sqlite.Memory, Key: key})
+	st, err := sqlite.Open(context.Background(), sqlite.Config{Path: sqlite.Memory, Key: key, WatchInterval: 5 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,6 +182,99 @@ func TestRunsEnabledBots(t *testing.T) {
 	if _, err := h.st.Bot(b).GetThread(context.Background(), store.ThreadKey{TeamID: "T1", ChannelID: "C1", RootTS: "1.1"}); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("beta has alpha's thread: %v", err)
 	}
+}
+
+// savedState is what the fleet last saved about the bot.
+func (h *harness) savedState(id string) State {
+	sts, err := h.st.ListBotStatus(context.Background())
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return sts[id].State
+}
+
+func (h *harness) waitSaved(id string, want State) {
+	h.t.Helper()
+	h.waitFor("saved state "+string(want), func() bool { return h.savedState(id) == want })
+}
+
+func (h *harness) connections(name string) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.made["xoxb-"+name]
+}
+
+// The fleet follows what is saved: enabling, new tokens, new channels,
+// disabling and deleting, each without being told.
+func TestFollowsStore(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	id := h.addBot("alpha", false, "C1")
+	h.run()
+	b, err := h.st.GetBot(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	b.Enabled = true
+	if err := h.st.UpdateBot(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	h.waitState(id, Running)
+	h.waitSaved(id, Running)
+
+	time.Sleep(2 * time.Millisecond) // a new UpdatedAt
+	if err := h.st.SaveSlack(ctx, id, store.SlackApp{AppID: "A-alpha"}, store.SlackTokens{BotToken: "xoxb-alpha", AppToken: "xapp-alpha2"}); err != nil {
+		t.Fatal(err)
+	}
+	h.waitFor("a reconnect with the new tokens", func() bool { return h.connections("alpha") == 2 })
+	h.waitState(id, Running)
+
+	if err := h.st.SetChannels(ctx, id, store.ScopeListed, []store.Channel{{ID: "C2"}}); err != nil {
+		t.Fatal(err)
+	}
+	h.waitFor("channel C2", func() bool {
+		h.mention("alpha", "C2", fmt.Sprint(time.Now().UnixNano()))
+		time.Sleep(20 * time.Millisecond)
+		return len(h.ag.Turns()) > 0
+	})
+	if n := h.connections("alpha"); n != 2 {
+		t.Errorf("a channel change reconnected: %d connections", n)
+	}
+
+	b.Enabled = false
+	if err := h.st.UpdateBot(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	h.waitState(id, Stopped)
+	h.waitSaved(id, Stopped)
+
+	b.Enabled = true
+	if err := h.st.UpdateBot(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	h.waitState(id, Running)
+	if err := h.st.DeleteBot(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	h.waitState(id, Stopped)
+	h.waitSaved(id, Stopped)
+}
+
+// Statuses are saved again every StatusRefresh, so a reader can tell a
+// fleet that stopped.
+func TestStatusRefresh(t *testing.T) {
+	h := newHarness(t)
+	h.fleet.cfg.StatusRefresh = 20 * time.Millisecond
+	id := h.addBot("alpha", true, "C1")
+	h.run()
+	h.waitSaved(id, Running)
+	sts, _ := h.st.ListBotStatus(context.Background())
+	first := sts[id].ReportedAt
+	h.waitFor("a refreshed status", func() bool {
+		sts, _ := h.st.ListBotStatus(context.Background())
+		return sts[id].ReportedAt.After(first)
+	})
 }
 
 func TestStartStop(t *testing.T) {

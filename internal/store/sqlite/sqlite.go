@@ -43,6 +43,9 @@ type Config struct {
 	// and never changes the schema under it. AcquireLease then hands out
 	// the lease already held.
 	Exclusive bool
+	// WatchInterval is how often WatchChanges looks for changes
+	// (DefaultWatchInterval when zero).
+	WatchInterval time.Duration
 }
 
 type Store struct {
@@ -51,6 +54,8 @@ type Store struct {
 	now  func() time.Time
 	log  *slog.Logger
 	key  *secret.Key
+	// watchInterval is WatchChanges' polling interval.
+	watchInterval time.Duration
 
 	// lock is the lease's file lock while this Store holds it, and leased
 	// whether AcquireLease has handed it out.
@@ -103,6 +108,10 @@ func Open(ctx context.Context, cfg Config) (*Store, error) {
 	}
 	if s.log == nil {
 		s.log = slog.Default()
+	}
+	s.watchInterval = cfg.WatchInterval
+	if s.watchInterval <= 0 {
+		s.watchInterval = DefaultWatchInterval
 	}
 	return s, nil
 }

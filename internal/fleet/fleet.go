@@ -1,6 +1,11 @@
 // Package fleet runs every enabled bot in the database in one process, each
 // with its own Slack connection, and starts, stops and reconfigures them
 // while the others keep running.
+//
+// The fleet takes its orders from the store alone: it watches it
+// (store.WatchChanges) and brings the running bots in line with what is
+// saved, so the admin UI can run in another process. It writes each bot's
+// status back for the admin UI to show.
 package fleet
 
 import (
@@ -25,6 +30,9 @@ type Store interface {
 	ListChannels(ctx context.Context, botID string) ([]store.Channel, error)
 	ListUsers(ctx context.Context, botID string) ([]store.User, error)
 	GetSettings(ctx context.Context) (store.Settings, error)
+	GetSlackApp(ctx context.Context, botID string) (store.SlackApp, error)
+	SaveBotStatus(ctx context.Context, botID string, st store.BotStatus) error
+	WatchChanges(ctx context.Context) <-chan struct{}
 	Bot(id string) store.BotStore
 }
 
@@ -56,16 +64,30 @@ type Config struct {
 	// Bot adjusts each bot's Config before it is created (tests shorten
 	// its intervals).
 	Bot func(*bot.Config)
+	// Resync is how often the fleet re-reads the store even without a
+	// change notification (DefaultResync when zero).
+	Resync time.Duration
+	// StatusRefresh is how often every status is saved again, so a reader
+	// can tell a fleet that stopped reporting (DefaultStatusRefresh when
+	// zero).
+	StatusRefresh time.Duration
 }
 
-type State string
+const (
+	DefaultResync        = 30 * time.Second
+	DefaultStatusRefresh = 30 * time.Second
+	// StatusStale is how old a saved status may be before a reader takes
+	// it that no fleet runs the bot.
+	StatusStale = 3 * DefaultStatusRefresh
+)
+
+type State = store.RunState
 
 const (
-	Stopped  State = "stopped"
-	Starting State = "starting"
-	Running  State = "running"
-	// Failed bots are retried while they stay enabled.
-	Failed State = "error"
+	Stopped  = store.Stopped
+	Starting = store.Starting
+	Running  = store.Running
+	Failed   = store.Failed
 )
 
 type Status struct {
@@ -85,6 +107,11 @@ type Fleet struct {
 	ctx     context.Context // set by Run; nil until then and after
 	runners map[string]*runner
 	status  map[string]Status
+	// dirty are the bots whose status changed since it was last saved.
+	dirty   map[string]bool
+	written chan struct{}
+	// stopping counts the Stops and restarts reconcile left running.
+	stopping sync.WaitGroup
 }
 
 type runner struct {
@@ -92,6 +119,9 @@ type runner struct {
 	done   chan struct{}
 	// bot is the bot.Bot currently running, nil between attempts.
 	bot *bot.Bot
+	// tokens is when the Slack tokens it started with were saved; newer
+	// ones restart it.
+	tokens time.Time
 }
 
 func New(cfg Config) (*Fleet, error) {
@@ -104,18 +134,24 @@ func New(cfg Config) (*Fleet, error) {
 	if cfg.MaxBackoff < cfg.MinBackoff {
 		cfg.MaxBackoff = max(DefaultMaxBackoff, cfg.MinBackoff)
 	}
+	if cfg.Resync <= 0 {
+		cfg.Resync = DefaultResync
+	}
+	if cfg.StatusRefresh <= 0 {
+		cfg.StatusRefresh = DefaultStatusRefresh
+	}
 	log := cfg.Logger
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Fleet{cfg: cfg, log: log, runners: map[string]*runner{}, status: map[string]Status{}}, nil
+	return &Fleet{cfg: cfg, log: log, runners: map[string]*runner{}, status: map[string]Status{}, dirty: map[string]bool{}, written: make(chan struct{}, 1)}, nil
 }
 
-// Run starts every enabled bot and blocks until ctx is done, then stops them
-// all and waits for their turns in progress to wrap up.
+// Run starts every enabled bot and keeps the running bots in line with the
+// store until ctx is done, then stops them all and waits for their turns in
+// progress to wrap up.
 func (f *Fleet) Run(ctx context.Context) error {
-	bots, err := f.cfg.Store.ListBots(ctx)
-	if err != nil {
+	if _, err := f.cfg.Store.ListBots(ctx); err != nil {
 		return fmt.Errorf("fleet: %w", err)
 	}
 	f.mu.Lock()
@@ -124,14 +160,29 @@ func (f *Fleet) Run(ctx context.Context) error {
 		return errors.New("fleet: already running")
 	}
 	f.ctx = ctx
-	for _, b := range bots {
-		if b.Enabled {
-			f.startLocked(b.ID)
-		}
-	}
 	f.mu.Unlock()
 
-	<-ctx.Done()
+	statusCtx, stopStatus := context.WithCancel(context.WithoutCancel(ctx))
+	statusDone := make(chan struct{})
+	go func() {
+		defer close(statusDone)
+		f.saveStatusLoop(statusCtx)
+	}()
+
+	changes := f.cfg.Store.WatchChanges(ctx)
+	resync := time.NewTicker(f.cfg.Resync)
+	defer resync.Stop()
+	for {
+		f.reconcile(ctx)
+		select {
+		case <-ctx.Done():
+		case <-changes:
+			continue
+		case <-resync.C:
+			continue
+		}
+		break
+	}
 
 	f.mu.Lock()
 	f.ctx = nil
@@ -144,18 +195,144 @@ func (f *Fleet) Run(ctx context.Context) error {
 	for _, r := range runners {
 		<-r.done
 	}
+	f.stopping.Wait()
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	for id := range runners {
 		f.setStatusLocked(id, Stopped, "")
 	}
+	f.mu.Unlock()
+	stopStatus()
+	<-statusDone
 	return nil
+}
+
+// reconcile starts the enabled bots that aren't running, stops the ones no
+// longer enabled (or deleted), restarts those whose Slack tokens were saved
+// again, and reloads the rest. A store error leaves everything as it is
+// until the next try.
+func (f *Fleet) reconcile(ctx context.Context) {
+	bots, err := f.cfg.Store.ListBots(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			f.log.ErrorContext(ctx, "fleet: list bots", "err", err)
+		}
+		return
+	}
+	enabled := map[string]bool{}
+	for _, b := range bots {
+		if b.Enabled {
+			enabled[b.ID] = true
+		}
+	}
+	f.mu.Lock()
+	var gone []string
+	for id := range f.runners {
+		if !enabled[id] {
+			gone = append(gone, id)
+		}
+	}
+	f.mu.Unlock()
+	for _, id := range gone {
+		f.stopping.Go(func() { f.Stop(id) })
+	}
+	for _, b := range bots {
+		if !b.Enabled {
+			continue
+		}
+		tokens, err := f.tokensSaved(ctx, b.ID)
+		if err != nil {
+			f.log.ErrorContext(ctx, "fleet: read Slack app", "bot", b.ID, "err", err)
+			continue
+		}
+		f.mu.Lock()
+		if f.ctx == nil {
+			f.mu.Unlock()
+			return
+		}
+		r := f.runners[b.ID]
+		switch {
+		case r == nil:
+			f.startLocked(b.ID, tokens)
+		case !r.tokens.Equal(tokens):
+			f.mu.Unlock()
+			f.stopping.Go(func() {
+				if err := f.restart(b.ID, tokens); err != nil && !errors.Is(err, ErrNotRunning) {
+					f.log.ErrorContext(ctx, "fleet: restart bot", "bot", b.ID, "err", err)
+				}
+			})
+			continue
+		}
+		f.mu.Unlock()
+		if err := f.Reload(ctx, b.ID); err != nil {
+			f.log.ErrorContext(ctx, "fleet: reload bot", "bot", b.ID, "err", err)
+		}
+	}
+}
+
+// tokensSaved is when the bot's Slack tokens were saved; zero without any.
+func (f *Fleet) tokensSaved(ctx context.Context, id string) (time.Time, error) {
+	app, err := f.cfg.Store.GetSlackApp(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return time.Time{}, nil
+	}
+	return app.UpdatedAt, err
+}
+
+// saveStatusLoop saves the statuses that changed as they change, and all of
+// them every StatusRefresh, until ctx is done; then it saves what changed
+// last.
+func (f *Fleet) saveStatusLoop(ctx context.Context) {
+	t := time.NewTicker(f.cfg.StatusRefresh)
+	defer t.Stop()
+	for {
+		all := false
+		select {
+		case <-ctx.Done():
+			sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			f.saveStatus(sctx, false)
+			cancel()
+			return
+		case <-f.written:
+		case <-t.C:
+			all = true
+		}
+		f.saveStatus(ctx, all)
+	}
+}
+
+func (f *Fleet) saveStatus(ctx context.Context, all bool) {
+	f.mu.Lock()
+	save := map[string]Status{}
+	for id, st := range f.status {
+		if all || f.dirty[id] {
+			save[id] = st
+		}
+	}
+	f.dirty = map[string]bool{}
+	f.mu.Unlock()
+	for id, st := range save {
+		err := f.cfg.Store.SaveBotStatus(ctx, id, store.BotStatus{State: st.State, Message: st.Message, Since: st.Since})
+		if err != nil {
+			f.log.WarnContext(ctx, "fleet: save status", "bot", id, "err", err)
+			f.mu.Lock()
+			f.dirty[id] = true
+			f.mu.Unlock()
+		}
+	}
 }
 
 // Start starts the bot, or restarts it if it is running, reading its tokens
 // and settings afresh. Use it after the tokens change; Reload is enough for
 // anything else.
 func (f *Fleet) Start(id string) error {
+	tokens, err := f.tokensSaved(context.Background(), id)
+	if err != nil {
+		return err
+	}
+	return f.restart(id, tokens)
+}
+
+func (f *Fleet) restart(id string, tokens time.Time) error {
 	f.Stop(id)
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -163,14 +340,14 @@ func (f *Fleet) Start(id string) error {
 		return ErrNotRunning
 	}
 	if _, ok := f.runners[id]; !ok { // a concurrent Start got here first
-		f.startLocked(id)
+		f.startLocked(id, tokens)
 	}
 	return nil
 }
 
-func (f *Fleet) startLocked(id string) {
+func (f *Fleet) startLocked(id string, tokens time.Time) {
 	ctx, cancel := context.WithCancel(f.ctx)
-	r := &runner{cancel: cancel, done: make(chan struct{})}
+	r := &runner{cancel: cancel, done: make(chan struct{}), tokens: tokens}
 	f.runners[id] = r
 	f.setStatusLocked(id, Starting, "")
 	go func() {
@@ -228,7 +405,15 @@ func (f *Fleet) Status(id string) Status {
 }
 
 func (f *Fleet) setStatusLocked(id string, s State, msg string) {
+	if cur, ok := f.status[id]; ok && cur.State == s && cur.Message == msg {
+		return
+	}
 	f.status[id] = Status{State: s, Message: msg, Since: time.Now()}
+	f.dirty[id] = true
+	select {
+	case f.written <- struct{}{}:
+	default:
+	}
 }
 
 func (f *Fleet) setStatus(id string, s State, msg string) {

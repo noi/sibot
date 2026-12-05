@@ -183,8 +183,9 @@ func (s *Server) listBots(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := make([]botJSON, 0, len(bots))
+	statuses := s.statuses(r.Context())
 	for _, b := range bots {
-		out = append(out, s.botView(r.Context(), b))
+		out = append(out, s.botViewWith(r.Context(), b, statuses))
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -196,8 +197,8 @@ type statusJSON struct {
 	StatusMessage string `json:"statusMessage,omitempty"`
 }
 
-// listStatus is the cheap poll: what the fleet says about each bot, with no
-// call to the Claude API (GET /api/bots makes several per bot).
+// listStatus is the cheap poll: what the fleet last saved about each bot,
+// with no call to the Claude API (GET /api/bots makes several per bot).
 func (s *Server) listStatus(w http.ResponseWriter, r *http.Request) {
 	if !s.authorize(w, r, ActionRead) {
 		return
@@ -208,9 +209,10 @@ func (s *Server) listStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := make([]statusJSON, 0, len(bots))
+	statuses := s.statuses(r.Context())
 	for _, b := range bots {
-		st := s.cfg.Fleet.Status(b.ID)
-		out = append(out, statusJSON{ID: b.ID, Enabled: b.Enabled, Status: string(st.State), StatusMessage: st.Message})
+		state, msg := s.botStatus(b, statuses)
+		out = append(out, statusJSON{ID: b.ID, Enabled: b.Enabled, Status: string(state), StatusMessage: msg})
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -402,19 +404,7 @@ func (s *Server) updateBot(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	s.reloadAndRespond(w, r, b.ID)
-}
-
-func (s *Server) reloadAndRespond(w http.ResponseWriter, r *http.Request, id string) {
-	if err := s.cfg.Fleet.Reload(r.Context(), id); err != nil {
-		s.log.WarnContext(r.Context(), "admin: reload bot", "bot", id, "err", err)
-	}
-	b, err := s.cfg.Store.GetBot(r.Context(), id)
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, s.botView(r.Context(), b))
+	s.respondBot(w, r, b.ID)
 }
 
 func (s *Server) deleteBot(w http.ResponseWriter, r *http.Request) {
@@ -429,7 +419,14 @@ func (s *Server) deleteBot(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.cfg.Fleet.Stop(b.ID)
+	if b.Enabled {
+		b.Enabled = false
+		if err := s.cfg.Store.UpdateBot(r.Context(), b); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+	}
+	s.waitStopped(r.Context(), b.ID)
 	if err := s.cfg.Manage.Delete(r.Context(), b.ID, deleteMemory); err != nil {
 		s.fail(w, r, err)
 		return
@@ -453,12 +450,9 @@ func (s *Server) startBot(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, fmt.Errorf("%w: save the Slack tokens first", errBadRequest))
 		return
 	}
+	// The fleet starts it when it sees the change.
 	b.Enabled = true
 	if err := s.cfg.Store.UpdateBot(r.Context(), b); err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	if err := s.cfg.Fleet.Start(b.ID); err != nil {
 		s.fail(w, r, err)
 		return
 	}
@@ -478,7 +472,6 @@ func (s *Server) stopBot(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	s.cfg.Fleet.Stop(b.ID)
 	s.respondBot(w, r, b.ID)
 }
 
@@ -499,7 +492,7 @@ func (s *Server) repairBot(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	s.reloadAndRespond(w, r, r.PathValue("id"))
+	s.respondBot(w, r, r.PathValue("id"))
 }
 
 func (s *Server) setSlackTokens(w http.ResponseWriter, r *http.Request) {
@@ -525,14 +518,9 @@ func (s *Server) setSlackTokens(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	// The fleet reconnects a running bot with the new tokens when it sees
+	// them.
 	s.dir.forget(b.ID)
-	// The connection holds the old tokens: reconnect with the new ones.
-	if b.Enabled {
-		if err := s.cfg.Fleet.Start(b.ID); err != nil {
-			s.fail(w, r, err)
-			return
-		}
-	}
 	s.respondBot(w, r, b.ID)
 }
 
@@ -586,7 +574,7 @@ func (s *Server) setChannels(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	s.reloadAndRespond(w, r, r.PathValue("id"))
+	s.respondBot(w, r, r.PathValue("id"))
 }
 
 func (s *Server) setUsers(w http.ResponseWriter, r *http.Request) {
@@ -621,7 +609,7 @@ func (s *Server) setUsers(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	s.reloadAndRespond(w, r, r.PathValue("id"))
+	s.respondBot(w, r, r.PathValue("id"))
 }
 
 type agentEditJSON struct {
@@ -683,7 +671,7 @@ func (s *Server) pinAgentVersion(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	s.reloadAndRespond(w, r, r.PathValue("id"))
+	s.respondBot(w, r, r.PathValue("id"))
 }
 
 func (s *Server) setNetworking(w http.ResponseWriter, r *http.Request) {
@@ -724,7 +712,7 @@ func (s *Server) setMemory(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	s.reloadAndRespond(w, r, r.PathValue("id"))
+	s.respondBot(w, r, r.PathValue("id"))
 }
 
 type threadJSON struct {
@@ -836,17 +824,6 @@ func (s *Server) setSettings(w http.ResponseWriter, r *http.Request) {
 	if err := s.cfg.Store.SaveSettings(ctx, store.Settings{ThreadIdleArchive: d, DefaultModel: in.DefaultModel}); err != nil {
 		s.fail(w, r, fmt.Errorf("%w: %w", errBadRequest, err))
 		return
-	}
-	// Bots that inherit the idle archive pick up the new default.
-	bots, err := s.cfg.Store.ListBots(ctx)
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	for _, b := range bots {
-		if err := s.cfg.Fleet.Reload(ctx, b.ID); err != nil {
-			s.log.WarnContext(ctx, "admin: reload bot", "bot", b.ID, "err", err)
-		}
 	}
 	s.getSettings(w, r)
 }

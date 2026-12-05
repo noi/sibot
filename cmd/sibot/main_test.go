@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -52,14 +53,24 @@ func TestRunRefuses(t *testing.T) {
 	}
 }
 
-func TestParseRunFlags(t *testing.T) {
-	f, err := parseRunFlags(nil, env(map[string]string{"SIBOT_DB": "/data/sibot.db", "SIBOT_ADMIN_ADDR": "[::1]:9000"}))
+func TestParseFlags(t *testing.T) {
+	f, err := parseFlags("run", nil, env(map[string]string{"SIBOT_DB": "/data/sibot.db", "SIBOT_ADMIN_ADDR": "[::1]:9000"}))
 	if err != nil || f.db != "/data/sibot.db" || f.adminAddr != "[::1]:9000" {
 		t.Errorf("from env: %+v, %v", f, err)
 	}
-	f, err = parseRunFlags([]string{"-db", "x.db"}, env(map[string]string{"SIBOT_DB": "/data/sibot.db"}))
+	f, err = parseFlags("admin", []string{"-db", "x.db"}, env(map[string]string{"SIBOT_DB": "/data/sibot.db"}))
 	if err != nil || f.db != "x.db" || f.adminAddr != defaultAdminAddr {
 		t.Errorf("flag over env: %+v, %v", f, err)
+	}
+	f, err = parseFlags("bot", nil, env(map[string]string{"SIBOT_ADMIN_ADDR": "0.0.0.0:1"}))
+	if err != nil || f.adminAddr != "" || f.db != defaultDB {
+		t.Errorf("bot: %+v, %v", f, err)
+	}
+	if _, err := parseFlags("bot", []string{"-admin-addr", "127.0.0.1:1"}, env(nil)); err == nil {
+		t.Error("bot with -admin-addr: no error")
+	}
+	if _, err := parseFlags("admin", []string{"-admin-addr", "0.0.0.0:1"}, env(nil)); err == nil {
+		t.Error("admin on a public address: no error")
 	}
 }
 
@@ -101,11 +112,15 @@ func (e *e2e) chat(botToken string) *chatfake.Client {
 func TestServe(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	key, _ := secret.Parse(secret.Generate())
-	st, err := sqlite.Open(ctx, sqlite.Config{Path: filepath.Join(t.TempDir(), "sibot.db"), Key: key, Exclusive: true})
+	st, err := sqlite.Open(ctx, sqlite.Config{Path: filepath.Join(t.TempDir(), "sibot.db"), Key: key, Exclusive: true, WatchInterval: 5 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = st.Close() }()
+	lease, err := st.AcquireLease(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -125,7 +140,7 @@ func TestServe(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- serve(ctx, deps{store: st, api: e.ag, agent: e.ag, github: repofake.New(), newChat: newChat, listener: ln, log: slog.New(slog.DiscardHandler),
-			fleet: func(c *fleet.Config) { c.Bot = func(b *bot.Config) { b.UpdateInterval = time.Millisecond } }})
+			fleet: func(c *fleet.Config) { c.Bot = func(b *bot.Config) { b.UpdateInterval = time.Millisecond } }}, lease)
 	}()
 	defer func() {
 		cancel()
@@ -186,6 +201,84 @@ func TestServe(t *testing.T) {
 	}
 	if code, body := e.do("DELETE", "/api/bots/"+b.ID, nil); code != http.StatusNoContent {
 		t.Errorf("delete: %d %s", code, body)
+	}
+}
+
+// The bot service waits while another process holds the lease (the old
+// revision during a deploy), then runs the bots saved in the store.
+func TestRunBotsWaitsForLease(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	key, _ := secret.Parse(secret.Generate())
+	path := filepath.Join(t.TempDir(), "sibot.db")
+	other, err := sqlite.Open(ctx, sqlite.Config{Path: path, Key: key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = other.Close() }()
+	held, err := other.AcquireLease(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := sqlite.Open(ctx, sqlite.Config{Path: path, Key: key, WatchInterval: 5 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	b, err := st.CreateBot(ctx, store.Bot{ID: store.NewBotID(), Name: "alpha", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveSlack(ctx, b.ID, store.SlackApp{AppID: "A1"}, store.SlackTokens{BotToken: "xoxb-1", AppToken: "xapp-1"}); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		mu    sync.Mutex
+		chats int
+	)
+	newChat := func(store.SlackTokens) (chat.Client, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		chats++
+		return chatfake.New(), nil
+	}
+	ag := agentfake.New()
+	done := make(chan error, 1)
+	go func() {
+		done <- runBots(ctx, deps{store: st, api: ag, agent: ag, github: repofake.New(), newChat: newChat, log: slog.New(slog.DiscardHandler), leaseRetry: 10 * time.Millisecond})
+	}()
+	time.Sleep(100 * time.Millisecond)
+	mu.Lock()
+	early := chats
+	mu.Unlock()
+	if early != 0 {
+		t.Fatalf("ran a bot without the lease (%d connections)", early)
+	}
+
+	if err := held.Release(ctx); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		sts, _ := st.ListBotStatus(ctx)
+		if sts[b.ID].State == store.Running {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("bot not running after the lease was released: %+v", sts)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, err := other.AcquireLease(ctx); !errors.Is(err, store.ErrLocked) {
+		t.Errorf("the lease is free while the bots run: err = %v", err)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Errorf("runBots: %v", err)
+	}
+	if sts, _ := st.ListBotStatus(context.Background()); sts[b.ID].State != store.Stopped {
+		t.Errorf("status after stopping = %+v", sts[b.ID])
 	}
 }
 

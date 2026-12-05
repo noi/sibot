@@ -87,6 +87,15 @@ Firestore needs these composite indexes (deploy/ creates them), and a TTL policy
 
 There is no login yet, so `-admin-addr` must be a loopback address (`127.0.0.1`, `::1` or `localhost`); anything else is refused. On a remote host, reach it through an SSH tunnel (`ssh -L 8484:127.0.0.1:8484 host`) or Tailscale. Even so, a page on another site open in the same browser could send requests to it, so the server answers only requests whose `Host` is loopback (against DNS rebinding) and accepts changes only as `application/json` from its own origin.
 
+### On Cloud Run: behind Identity-Aware Proxy
+
+On Cloud Run (`K_SERVICE` is set) `sibot bot` and `sibot admin` are two services, and each listens on `$PORT` on every interface; `-admin-addr` and `-slack-addr` don't apply, and `sibot run` refuses to start.
+
+- The admin service is reached only through IAP, enabled on the Cloud Run service itself (no load balancer). Every request must carry IAP's signed JWT in `x-goog-iap-jwt-assertion`: sibot checks its ES256 signature against Google's keys (`https://www.gstatic.com/iap/verify/public_key-jwk`, cached and fetched again for an unknown key), its issuer (`https://cloud.google.com/iap`), its audience, set in `SIBOT_IAP_AUDIENCE` as `/projects/<project number>/locations/<region>/services/<service>`, and its times. The Host must be the service's `*.run.app` URL, and changes must still come as JSON from the same origin. The user's email from the JWT is passed to the handlers (`admin.UserFrom`), for roles and an audit log later, and named in error logs.
+- The bot service serves Slack's endpoint (`POST /slack/events`, with the http transport) and `GET /health`, nothing else: never the admin API.
+
+Locally, nothing changes: the admin UI is loopback only, with the Host and Origin checks above.
+
 ### Admin API
 
 JSON over HTTP under `/api/` (`internal/admin`), used by the admin UI. Changes must be sent with `Content-Type: application/json`; tokens are accepted but never returned.

@@ -26,6 +26,8 @@ import (
 	"github.com/noi/sibot/internal/client/repo"
 	repofake "github.com/noi/sibot/internal/client/repo/fake"
 	"github.com/noi/sibot/internal/fleet"
+	"github.com/noi/sibot/internal/iap"
+	"github.com/noi/sibot/internal/iap/iaptest"
 	"github.com/noi/sibot/internal/manage"
 	"github.com/noi/sibot/internal/repos"
 	"github.com/noi/sibot/internal/secret"
@@ -682,5 +684,56 @@ func TestSocketModeTokens(t *testing.T) {
 	id := h.create("alpha")
 	if code, body := h.do("PUT", "/api/bots/"+id+"/slack", map[string]string{"botToken": "xoxb-alpha"}); code != http.StatusOK {
 		t.Errorf("new bot token alone: %d %s", code, body)
+	}
+}
+
+// Behind IAP every request needs IAP's assertion for this service and a
+// run.app Host; the user it names reaches the handlers.
+func TestIAP(t *testing.T) {
+	const aud = "/projects/1/locations/r/services/sibot-admin"
+	proxy := iaptest.New(t)
+	var seen []string
+	var seenMu sync.Mutex
+	h := newHarness(t, func(c *Config) {
+		c.IAP = proxy.Verifier(aud)
+		c.Authorize = func(r *http.Request, _ Action) error {
+			u, ok := UserFrom(r.Context())
+			if !ok {
+				return errors.New("no user")
+			}
+			seenMu.Lock()
+			seen = append(seen, u.Email)
+			seenMu.Unlock()
+			return nil
+		}
+	})
+	const host = "sibot-admin-123.asia-northeast1.run.app"
+	ok := map[string]string{"Host": host, iap.Header: proxy.Assertion(aud, "alice@example.com")}
+	if code, body := h.req("GET", "/api/settings", nil, ok); code != http.StatusOK {
+		t.Errorf("through IAP: %d %s", code, body)
+	}
+	seenMu.Lock()
+	if len(seen) != 1 || seen[0] != "alice@example.com" {
+		t.Errorf("Authorize saw %v", seen)
+	}
+	seenMu.Unlock()
+	if code, body := h.req("PUT", "/api/settings", map[string]string{"threadIdleArchive": "2h", "defaultModel": "m"}, map[string]string{"Host": host, iap.Header: ok[iap.Header], "Origin": "https://" + host}); code != http.StatusOK {
+		t.Errorf("a change through IAP: %d %s", code, body)
+	}
+	for name, hdr := range map[string]map[string]string{
+		"no assertion":        {"Host": host},
+		"another service's":   {"Host": host, iap.Header: proxy.Assertion("/projects/1/locations/r/services/other", "alice@example.com")},
+		"forged":              {"Host": host, iap.Header: iaptest.New(t).Assertion(aud, "mallory@example.com")},
+		"loopback, no IAP":    {},
+		"loopback with a JWT": {iap.Header: ok[iap.Header]},
+		"another host":        {"Host": "evil.example.com", iap.Header: ok[iap.Header]},
+	} {
+		code, _ := h.req("GET", "/api/settings", nil, hdr)
+		if code != http.StatusUnauthorized && code != http.StatusForbidden {
+			t.Errorf("%s: %d, want 401 or 403", name, code)
+		}
+	}
+	if code, _ := h.req("PUT", "/api/settings", map[string]string{"threadIdleArchive": "2h", "defaultModel": "m"}, map[string]string{"Host": host, iap.Header: ok[iap.Header], "Origin": "https://evil.example.com"}); code != http.StatusForbidden {
+		t.Errorf("cross-origin change through IAP: %d", code)
 	}
 }

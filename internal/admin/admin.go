@@ -1,13 +1,20 @@
-// Package admin serves the admin API (and, later, the admin UI) over HTTP.
+// Package admin serves the admin API and UI over HTTP.
 //
-// There is no login yet, so the server must only listen on a loopback
-// address (CheckAddr) and be reached through an SSH tunnel or Tailscale. A
-// page on another site, open in the same browser, could still send requests
-// to it; every request is therefore checked for a loopback Host (against DNS
-// rebinding), and every change must come as JSON from the same origin.
+// It has no login of its own, so it runs one of two ways:
+//
+//   - Locally, it must only listen on a loopback address (CheckAddr) and be
+//     reached through an SSH tunnel or Tailscale. Every request is checked
+//     for a loopback Host, against DNS rebinding.
+//   - On Cloud Run, behind Identity-Aware Proxy (Config.IAP): every request
+//     must carry IAP's signed JWT, which says who the user is (UserFrom),
+//     and a *.run.app Host.
+//
+// Either way a page on another site, open in the same browser, could send
+// requests to it, so every change must come as JSON from the same origin.
 package admin
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +28,7 @@ import (
 
 	"github.com/noi/sibot/internal/client/agent"
 	"github.com/noi/sibot/internal/client/chat"
+	"github.com/noi/sibot/internal/iap"
 	"github.com/noi/sibot/internal/manage"
 	"github.com/noi/sibot/internal/repos"
 	"github.com/noi/sibot/internal/store"
@@ -63,10 +71,12 @@ type Config struct {
 	Agent agent.Client
 	// NewChat builds a client for a pair of Slack tokens, to verify them.
 	NewChat func(store.SlackTokens) (chat.Client, error)
-	// Authorize decides whether the request may do a. Nil allows
-	// everything: there is no login yet, and the server listens on
-	// loopback only.
+	// Authorize decides whether the request may do a; behind IAP, UserFrom
+	// says who asks. Nil allows everything: there are no roles yet.
 	Authorize func(r *http.Request, a Action) error
+	// IAP, when set, requires every request to come through Identity-Aware
+	// Proxy with a *.run.app Host, instead of from loopback.
+	IAP *iap.Verifier
 	// UI is the built admin UI (web/dist), served at /. Nil serves none.
 	UI     fs.FS
 	Logger *slog.Logger
@@ -158,7 +168,29 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'")
-	if err := checkRequest(r); err != nil {
+	host, _, err := net.SplitHostPort(r.Host)
+	if err != nil {
+		host = r.Host
+	}
+	if s.cfg.IAP != nil {
+		if !strings.HasSuffix(host, ".run.app") {
+			writeJSON(w, http.StatusForbidden, errorBody{fmt.Sprintf("host %q isn't the service's run.app URL", r.Host)})
+			return
+		}
+		id, err := s.cfg.IAP.Verify(r.Context(), r.Header.Get(iap.Header))
+		if err != nil {
+			s.log.WarnContext(r.Context(), "admin: request without a valid IAP assertion", "path", r.URL.Path, "err", err)
+			writeJSON(w, http.StatusUnauthorized, errorBody{"this service is reached through Identity-Aware Proxy only"})
+			return
+		}
+		r = r.WithContext(context.WithValue(r.Context(), userKey{}, User(id)))
+	} else if !isLoopback(strings.Trim(host, "[]")) {
+		// A DNS rebinding attack reaches the loopback address under the
+		// attacker's own hostname.
+		writeJSON(w, http.StatusForbidden, errorBody{fmt.Sprintf("host %q isn't loopback", r.Host)})
+		return
+	}
+	if err := checkOrigin(r); err != nil {
 		writeJSON(w, http.StatusForbidden, errorBody{err.Error()})
 		return
 	}
@@ -166,18 +198,21 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mux.ServeHTTP(w, r)
 }
 
-// checkRequest turns away requests that a browser sends on behalf of
-// another site.
-func checkRequest(r *http.Request) error {
-	host, _, err := net.SplitHostPort(r.Host)
-	if err != nil {
-		host = r.Host
-	}
-	// A DNS rebinding attack reaches the loopback address under the
-	// attacker's own hostname.
-	if !isLoopback(strings.Trim(host, "[]")) {
-		return fmt.Errorf("host %q isn't loopback", r.Host)
-	}
+// User is who IAP says sent the request.
+type User iap.Identity
+
+type userKey struct{}
+
+// UserFrom returns the request's user; false when the server isn't behind
+// IAP (local, loopback only).
+func UserFrom(ctx context.Context) (User, bool) {
+	u, ok := ctx.Value(userKey{}).(User)
+	return u, ok
+}
+
+// checkOrigin turns away changes that a browser sends on behalf of another
+// site.
+func checkOrigin(r *http.Request) error {
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		return nil
 	}
@@ -236,7 +271,8 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		status = http.StatusConflict
 	}
 	if status == http.StatusInternalServerError {
-		s.log.ErrorContext(r.Context(), "admin: request failed", "method", r.Method, "path", r.URL.Path, "err", err)
+		u, _ := UserFrom(r.Context())
+		s.log.ErrorContext(r.Context(), "admin: request failed", "method", r.Method, "path", r.URL.Path, "user", u.Email, "err", err)
 	}
 	writeJSON(w, status, errorBody{err.Error()})
 }

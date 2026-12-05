@@ -315,6 +315,36 @@ func TestParseFlagsTransport(t *testing.T) {
 	}
 }
 
+func TestParseFlagsCloudRun(t *testing.T) {
+	cloud := map[string]string{"K_SERVICE": "sibot-admin", "PORT": "8080", "SIBOT_IAP_AUDIENCE": "/projects/1/locations/r/services/sibot-admin"}
+	f, err := parseFlags("admin", nil, env(cloud))
+	if err != nil || f.adminAddr != ":8080" || f.iapAudience != cloud["SIBOT_IAP_AUDIENCE"] {
+		t.Errorf("admin: %+v, %v", f, err)
+	}
+	f, err = parseFlags("bot", nil, env(map[string]string{"K_SERVICE": "sibot-bot", "PORT": "8080", "SIBOT_SLACK_TRANSPORT": "http"}))
+	if err != nil || f.slackAddr != ":8080" || f.adminAddr != "" {
+		t.Errorf("bot: %+v, %v", f, err)
+	}
+	// Socket Mode still listens, for Cloud Run's health check.
+	if f, err := parseFlags("bot", nil, env(map[string]string{"K_SERVICE": "sibot-bot", "PORT": "8080"})); err != nil || f.slackAddr != ":8080" {
+		t.Errorf("bot over Socket Mode: %+v, %v", f, err)
+	}
+	for name, e := range map[string]map[string]string{
+		"admin without an audience": {"K_SERVICE": "sibot-admin", "PORT": "8080"},
+		"no PORT":                   {"K_SERVICE": "sibot-admin", "SIBOT_IAP_AUDIENCE": "/projects/1/locations/r/services/s"},
+	} {
+		if _, err := parseFlags("admin", nil, env(e)); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+	if _, err := parseFlags("run", nil, env(cloud)); err == nil {
+		t.Error("run on Cloud Run: no error")
+	}
+	if _, err := parseFlags("admin", []string{"-admin-addr", "0.0.0.0:1"}, env(cloud)); err == nil {
+		t.Error("-admin-addr on Cloud Run: no error")
+	}
+}
+
 // The Slack listener answers Slack and nothing else: not the admin API.
 func TestSlackListenerServesOnlyEvents(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -341,6 +371,14 @@ func TestSlackListenerServesOnlyEvents(t *testing.T) {
 	_ = res.Body.Close()
 	if res.StatusCode != http.StatusOK || string(body) != "abc123" {
 		t.Errorf("url_verification: %d %q", res.StatusCode, body)
+	}
+	res, err = http.Get(base + "/health")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Errorf("GET /health: %d", res.StatusCode)
 	}
 	for _, path := range []string{"/api/bots", "/", "/api/settings"} {
 		res, err := http.Get(base + path)

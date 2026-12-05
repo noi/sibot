@@ -1,11 +1,15 @@
 import { currentLang } from "@/i18n/lang"
-import type { Bot, PromptLanguage, Thread } from "@/api/types"
+import type { Bot, PromptLanguage, SlackSetup, Thread } from "@/api/types"
 
-// Slack app manifest for one sibot bot: Socket Mode and app_mention only. The
-// history scopes are for reading the thread with conversations.replies when
+export const SOCKET_MODE: SlackSetup = { transport: "socket", eventsUrl: "" }
+
+// Slack app manifest for one sibot bot: app_mention only, over Socket Mode or
+// to the bot service's events URL, as the server is set up. The history
+// scopes are for reading the thread with conversations.replies when
 // mentioned, not for receiving message events. Keep the scopes in step with
 // README's "Slack app setup".
-export function slackManifest(name: string, description: string) {
+export function slackManifest(name: string, description: string, setup: SlackSetup = SOCKET_MODE) {
+  const http = setup.transport === "http"
   return {
     display_information: {
       name,
@@ -29,11 +33,12 @@ export function slackManifest(name: string, description: string) {
     },
     settings: {
       event_subscriptions: {
+        ...(http && setup.eventsUrl ? { request_url: setup.eventsUrl } : {}),
         bot_events: ["app_mention"],
       },
       interactivity: { is_enabled: false },
       org_deploy_enabled: false,
-      socket_mode_enabled: true,
+      socket_mode_enabled: !http,
       token_rotation_enabled: false,
     },
   }
@@ -41,8 +46,11 @@ export function slackManifest(name: string, description: string) {
 
 // Opens Slack's create-app flow with the manifest filled in; the user only
 // picks the workspace. Compact JSON keeps the URL short.
-export function slackCreateAppURL(name: string, description: string): string {
-  return "https://api.slack.com/apps?new_app=1&manifest_json=" + encodeURIComponent(JSON.stringify(slackManifest(name, description)))
+export function slackCreateAppURL(name: string, description: string, setup: SlackSetup = SOCKET_MODE): string {
+  return (
+    "https://api.slack.com/apps?new_app=1&manifest_json=" +
+    encodeURIComponent(JSON.stringify(slackManifest(name, description, setup)))
+  )
 }
 
 // Bare hostname, optionally with a leading "*." wildcard. No scheme, port or path.

@@ -33,6 +33,8 @@ export const pages: Record<string, string> = {
   "e.g. support-bot": "例: support-bot",
   Description: "説明",
   "Optional. Shown in Slack's app directory.": "任意。Slack のアプリディレクトリに表示されます。",
+  "Create the app with the button, then paste its bot token and signing secret. sibot runs auth.test with the bot token to find the workspace.":
+    "ボタンからアプリを作成し、ボットトークンと Signing Secret を貼り付けてください。sibot はボットトークンで auth.test を実行してワークスペースを特定します。",
   "Create the app with the button, then paste its two tokens. sibot runs auth.test with the bot token to find the workspace.":
     "ボタンからアプリを作成し、2 つのトークンを貼り付けてください。sibot はボットトークンで auth.test を実行してワークスペースを特定します。",
   "1. Create the app": "1. アプリを作成",

@@ -90,10 +90,11 @@ type userJSON struct {
 }
 
 type credentialsJSON struct {
-	BotTokenSet bool       `json:"botTokenSet"`
-	AppTokenSet bool       `json:"appTokenSet"`
-	UpdatedAt   *time.Time `json:"updatedAt"`
-	AuthTest    *authJSON  `json:"authTest"`
+	BotTokenSet      bool       `json:"botTokenSet"`
+	AppTokenSet      bool       `json:"appTokenSet"`
+	SigningSecretSet bool       `json:"signingSecretSet"`
+	UpdatedAt        *time.Time `json:"updatedAt"`
+	AuthTest         *authJSON  `json:"authTest"`
 }
 
 type authJSON struct {
@@ -165,7 +166,7 @@ func (s *Server) botViewWith(ctx context.Context, b store.Bot, statuses map[stri
 		v.Workspace = &ws
 		updated := app.UpdatedAt
 		v.Credentials = credentialsJSON{
-			BotTokenSet: true, AppTokenSet: true, UpdatedAt: &updated,
+			BotTokenSet: true, AppTokenSet: app.AppTokenSet, SigningSecretSet: app.SigningSecretSet, UpdatedAt: &updated,
 			AuthTest: &authJSON{OK: true, Team: ws, BotUserID: app.BotUserID, BotUserName: app.BotUserName, AppID: app.AppID},
 		}
 	} else if !errors.Is(err, store.ErrNotFound) {

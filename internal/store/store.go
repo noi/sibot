@@ -86,7 +86,9 @@ type Store interface {
 	// version.
 	ListAgentVersions(ctx context.Context, botID string) (map[int]AgentVersion, error)
 
-	// SaveSlack replaces the bot's Slack app and tokens. The tokens are
+	// SaveSlack replaces the bot's Slack app and tokens, all of them: an
+	// empty AppToken or SigningSecret is saved as not set. It needs the bot
+	// token and at least one of the other two (CheckSlack). The tokens are
 	// sealed with the master key, bound to the bot and the field
 	// (TokenAAD), before they leave the process. An app another live bot
 	// uses fails with ErrSlackAppTaken: two bots on one app would each get

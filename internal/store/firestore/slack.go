@@ -12,16 +12,18 @@ import (
 
 // slackDoc holds the tokens sealed with the master key (store.TokenAAD).
 type slackDoc struct {
-	TeamID      string    `firestore:"teamId"`
-	TeamName    string    `firestore:"teamName"`
-	TeamDomain  string    `firestore:"teamDomain"`
-	BotUserID   string    `firestore:"botUserId"`
-	BotUserName string    `firestore:"botUserName"`
-	AppID       string    `firestore:"appId"`
-	BotToken    []byte    `firestore:"botToken"`
-	AppToken    []byte    `firestore:"appToken"`
-	KeyID       string    `firestore:"keyId"`
-	UpdatedAt   time.Time `firestore:"updatedAt"`
+	TeamID      string `firestore:"teamId"`
+	TeamName    string `firestore:"teamName"`
+	TeamDomain  string `firestore:"teamDomain"`
+	BotUserID   string `firestore:"botUserId"`
+	BotUserName string `firestore:"botUserName"`
+	AppID       string `firestore:"appId"`
+	BotToken    []byte `firestore:"botToken"`
+	AppToken    []byte `firestore:"appToken"`
+	// SigningSecret and AppToken are empty when not set.
+	SigningSecret []byte    `firestore:"signingSecret"`
+	KeyID         string    `firestore:"keyId"`
+	UpdatedAt     time.Time `firestore:"updatedAt"`
 }
 
 func (s *Store) slackRef(botID string) *fs.DocumentRef { return s.c.Collection(colSlack).Doc(botID) }
@@ -35,8 +37,8 @@ func (s *Store) SaveSlack(ctx context.Context, botID string, app store.SlackApp,
 	if s.key == nil {
 		return fmt.Errorf("store: %s: %w", op, store.ErrNoKey)
 	}
-	if app.AppID == "" || tok.BotToken == "" || tok.AppToken == "" {
-		return fmt.Errorf("store: %s: app ID and both tokens are required", op)
+	if err := store.CheckSlack(app, tok); err != nil {
+		return fmt.Errorf("store: %s: %w", op, err)
 	}
 	if botID == "" {
 		return fmt.Errorf("store: %s: %w", op, store.ErrNotFound)
@@ -44,9 +46,10 @@ func (s *Store) SaveSlack(ctx context.Context, botID string, app store.SlackApp,
 	d := slackDoc{
 		TeamID: app.TeamID, TeamName: app.TeamName, TeamDomain: app.TeamDomain,
 		BotUserID: app.BotUserID, BotUserName: app.BotUserName, AppID: app.AppID,
-		BotToken: s.key.Seal([]byte(tok.BotToken), store.TokenAAD(botID, store.FieldBotToken)),
-		AppToken: s.key.Seal([]byte(tok.AppToken), store.TokenAAD(botID, store.FieldAppToken)),
-		KeyID:    s.key.ID(), UpdatedAt: s.nowMs(),
+		BotToken:      s.key.Seal([]byte(tok.BotToken), store.TokenAAD(botID, store.FieldBotToken)),
+		AppToken:      s.sealOptional(tok.AppToken, botID, store.FieldAppToken),
+		SigningSecret: s.sealOptional(tok.SigningSecret, botID, store.FieldSigningSecret),
+		KeyID:         s.key.ID(), UpdatedAt: s.nowMs(),
 	}
 	return s.tx(ctx, op, func(_ context.Context, tx *fs.Transaction) error {
 		if _, err := liveBot(tx, s.botRef(botID)); err != nil {
@@ -108,6 +111,7 @@ func (s *Store) GetSlackApp(ctx context.Context, botID string) (store.SlackApp, 
 	return store.SlackApp{
 		TeamID: d.TeamID, TeamName: d.TeamName, TeamDomain: d.TeamDomain,
 		BotUserID: d.BotUserID, BotUserName: d.BotUserName, AppID: d.AppID, UpdatedAt: d.UpdatedAt,
+		AppTokenSet: len(d.AppToken) > 0, SigningSecretSet: len(d.SigningSecret) > 0,
 	}, nil
 }
 
@@ -124,11 +128,30 @@ func (s *Store) GetSlackTokens(ctx context.Context, botID string) (store.SlackTo
 	if err != nil {
 		return store.SlackTokens{}, fmt.Errorf("store: open Slack bot token of bot %s: %w", botID, err)
 	}
-	a, err := s.key.Open(d.AppToken, store.TokenAAD(botID, store.FieldAppToken))
+	a, err := s.openOptional(d.AppToken, botID, store.FieldAppToken)
 	if err != nil {
 		return store.SlackTokens{}, fmt.Errorf("store: open Slack app token of bot %s: %w", botID, err)
 	}
-	return store.SlackTokens{BotToken: string(b), AppToken: string(a)}, nil
+	sec, err := s.openOptional(d.SigningSecret, botID, store.FieldSigningSecret)
+	if err != nil {
+		return store.SlackTokens{}, fmt.Errorf("store: open Slack signing secret of bot %s: %w", botID, err)
+	}
+	return store.SlackTokens{BotToken: string(b), AppToken: a, SigningSecret: sec}, nil
+}
+
+func (s *Store) sealOptional(v, botID, field string) []byte {
+	if v == "" {
+		return nil
+	}
+	return s.key.Seal([]byte(v), store.TokenAAD(botID, field))
+}
+
+func (s *Store) openOptional(sealed []byte, botID, field string) (string, error) {
+	if len(sealed) == 0 {
+		return "", nil
+	}
+	v, err := s.key.Open(sealed, store.TokenAAD(botID, field))
+	return string(v), err
 }
 
 type settingsDoc struct {

@@ -56,6 +56,7 @@ export interface AuthTest {
 export interface SlackCredentials {
   botTokenSet: boolean
   appTokenSet: boolean
+  signingSecretSet: boolean
   updatedAt: string | null
   authTest: AuthTest | null
 }
@@ -225,8 +226,18 @@ export interface GlobalSettings {
   defaultModel: string
 }
 
+// How sibot gets Slack's events: over Socket Mode (each app's app-level
+// token), or over HTTP from the Events API (each app's signing secret, and
+// eventsUrl in its manifest; empty when the server doesn't know its public
+// URL).
+export interface SlackSetup {
+  transport: "socket" | "http"
+  eventsUrl: string
+}
+
 // What a new bot starts with, and sibot's fixed part of every system prompt.
 export interface Defaults {
+  slack: SlackSetup
   model: string
   tools: string[]
   knownTools: string[]

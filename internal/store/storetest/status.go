@@ -73,7 +73,9 @@ func testWatchChanges(t *testing.T, open Open) {
 	expect("SaveSlack", func() error {
 		return s.SaveSlack(ctx, b.ID, store.SlackApp{AppID: "A1"}, store.SlackTokens{BotToken: "xoxb-1", AppToken: "xapp-1"})
 	})
-	expect("SaveSettings", func() error { return s.SaveSettings(ctx, store.Settings{ThreadIdleArchive: time.Hour, DefaultModel: "m"}) })
+	expect("SaveSettings", func() error {
+		return s.SaveSettings(ctx, store.Settings{ThreadIdleArchive: time.Hour, DefaultModel: "m"})
+	})
 
 	cancel()
 	deadline := time.After(10 * time.Second)

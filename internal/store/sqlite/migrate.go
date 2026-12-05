@@ -189,6 +189,12 @@ CREATE TABLE changes (
 ) STRICT;
 INSERT INTO changes (id, version) VALUES (1, 0);
 ` + changeTriggers("bots", "bot_slack", "bot_channels", "bot_users", "bot_repositories", "settings", "github_app"),
+	// 6: the signing secret that verifies Slack's HTTP requests, sealed like
+	// the tokens; NULL until saved. An empty app_token is one not saved:
+	// only Socket Mode needs it.
+	`
+ALTER TABLE bot_slack ADD COLUMN signing_secret BLOB;
+`,
 }
 
 // changeTriggers counts every insert, update and delete on the tables in

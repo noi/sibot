@@ -213,18 +213,33 @@ func scanBot(r scanner) (store.Bot, error) {
 	return b, nil
 }
 
-// SaveSlack replaces the bot's Slack app and tokens. The tokens are sealed
-// with the master key, bound to the bot and the field, before they are
-// written.
+// sealOptional seals a token that may be unset; an unset one is stored
+// empty (app_token predates optional tokens and is NOT NULL).
+func (s *Store) sealOptional(v, botID, field string) []byte {
+	if v == "" {
+		return []byte{}
+	}
+	return s.key.Seal([]byte(v), store.TokenAAD(botID, field))
+}
+
+func (s *Store) openOptional(sealed []byte, botID, field string) (string, error) {
+	if len(sealed) == 0 {
+		return "", nil
+	}
+	v, err := s.key.Open(sealed, store.TokenAAD(botID, field))
+	return string(v), err
+}
+
 func (s *Store) SaveSlack(ctx context.Context, botID string, app store.SlackApp, tok store.SlackTokens) error {
 	if s.key == nil {
 		return fmt.Errorf("store: save Slack tokens of bot %s: %w", botID, store.ErrNoKey)
 	}
-	if app.AppID == "" || tok.BotToken == "" || tok.AppToken == "" {
-		return fmt.Errorf("store: save Slack tokens of bot %s: app ID and both tokens are required", botID)
+	if err := store.CheckSlack(app, tok); err != nil {
+		return fmt.Errorf("store: save Slack tokens of bot %s: %w", botID, err)
 	}
 	botTok := s.key.Seal([]byte(tok.BotToken), store.TokenAAD(botID, store.FieldBotToken))
-	appTok := s.key.Seal([]byte(tok.AppToken), store.TokenAAD(botID, store.FieldAppToken))
+	appTok := s.sealOptional(tok.AppToken, botID, store.FieldAppToken)
+	secret := s.sealOptional(tok.SigningSecret, botID, store.FieldSigningSecret)
 	err := s.tx(ctx, "save Slack tokens of bot "+botID, func(tx *sql.Tx) error {
 		var n int
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM bots WHERE id = ? AND deleted_at IS NULL`, botID).Scan(&n); err != nil {
@@ -234,15 +249,16 @@ func (s *Store) SaveSlack(ctx context.Context, botID string, app store.SlackApp,
 			return store.ErrNotFound
 		}
 		_, err := tx.ExecContext(ctx, `
-INSERT INTO bot_slack (bot_id, bot_token, app_token, key_id, team_id, team_name, team_domain,
+INSERT INTO bot_slack (bot_id, bot_token, app_token, signing_secret, key_id, team_id, team_name, team_domain,
 	bot_user_id, bot_user_name, app_id, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (bot_id) DO UPDATE SET
-	bot_token = excluded.bot_token, app_token = excluded.app_token, key_id = excluded.key_id,
+	bot_token = excluded.bot_token, app_token = excluded.app_token, signing_secret = excluded.signing_secret,
+	key_id = excluded.key_id,
 	team_id = excluded.team_id, team_name = excluded.team_name, team_domain = excluded.team_domain,
 	bot_user_id = excluded.bot_user_id, bot_user_name = excluded.bot_user_name,
 	app_id = excluded.app_id, updated_at = excluded.updated_at`,
-			botID, botTok, appTok, s.key.ID(), app.TeamID, app.TeamName, app.TeamDomain,
+			botID, botTok, appTok, secret, s.key.ID(), app.TeamID, app.TeamName, app.TeamDomain,
 			app.BotUserID, app.BotUserName, app.AppID, s.nowMillis())
 		return err
 	})
@@ -252,16 +268,16 @@ ON CONFLICT (bot_id) DO UPDATE SET
 	return err
 }
 
-// GetSlackApp returns store.ErrNotFound until the bot's tokens are saved.
 func (s *Store) GetSlackApp(ctx context.Context, botID string) (store.SlackApp, error) {
 	var (
 		a       store.SlackApp
 		updated int64
 	)
 	err := s.db.QueryRowContext(ctx, `
-SELECT team_id, team_name, team_domain, bot_user_id, bot_user_name, app_id, updated_at
+SELECT team_id, team_name, team_domain, bot_user_id, bot_user_name, app_id, updated_at,
+	length(app_token) > 0, coalesce(length(signing_secret), 0) > 0
 FROM bot_slack WHERE bot_id = ?`, botID).
-		Scan(&a.TeamID, &a.TeamName, &a.TeamDomain, &a.BotUserID, &a.BotUserName, &a.AppID, &updated)
+		Scan(&a.TeamID, &a.TeamName, &a.TeamDomain, &a.BotUserID, &a.BotUserName, &a.AppID, &updated, &a.AppTokenSet, &a.SigningSecretSet)
 	if errors.Is(err, sql.ErrNoRows) {
 		return store.SlackApp{}, fmt.Errorf("store: get Slack app of bot %s: %w", botID, store.ErrNotFound)
 	}
@@ -272,14 +288,12 @@ FROM bot_slack WHERE bot_id = ?`, botID).
 	return a, nil
 }
 
-// GetSlackTokens opens the bot's sealed tokens. Only the runner needs them:
-// the admin API never shows a token.
 func (s *Store) GetSlackTokens(ctx context.Context, botID string) (store.SlackTokens, error) {
 	if s.key == nil {
 		return store.SlackTokens{}, fmt.Errorf("store: get Slack tokens of bot %s: %w", botID, store.ErrNoKey)
 	}
-	var botTok, appTok []byte
-	err := s.db.QueryRowContext(ctx, `SELECT bot_token, app_token FROM bot_slack WHERE bot_id = ?`, botID).Scan(&botTok, &appTok)
+	var botTok, appTok, secret []byte
+	err := s.db.QueryRowContext(ctx, `SELECT bot_token, app_token, signing_secret FROM bot_slack WHERE bot_id = ?`, botID).Scan(&botTok, &appTok, &secret)
 	if errors.Is(err, sql.ErrNoRows) {
 		return store.SlackTokens{}, fmt.Errorf("store: get Slack tokens of bot %s: %w", botID, store.ErrNotFound)
 	}
@@ -290,11 +304,15 @@ func (s *Store) GetSlackTokens(ctx context.Context, botID string) (store.SlackTo
 	if err != nil {
 		return store.SlackTokens{}, fmt.Errorf("store: open Slack bot token of bot %s: %w", botID, err)
 	}
-	a, err := s.key.Open(appTok, store.TokenAAD(botID, store.FieldAppToken))
+	a, err := s.openOptional(appTok, botID, store.FieldAppToken)
 	if err != nil {
 		return store.SlackTokens{}, fmt.Errorf("store: open Slack app token of bot %s: %w", botID, err)
 	}
-	return store.SlackTokens{BotToken: string(b), AppToken: string(a)}, nil
+	sec, err := s.openOptional(secret, botID, store.FieldSigningSecret)
+	if err != nil {
+		return store.SlackTokens{}, fmt.Errorf("store: open Slack signing secret of bot %s: %w", botID, err)
+	}
+	return store.SlackTokens{BotToken: string(b), AppToken: a, SigningSecret: sec}, nil
 }
 
 // SetChannels sets where the bot answers. The list is kept under store.ScopeAll

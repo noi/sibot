@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -71,11 +72,17 @@ func (s *Server) routes() {
 	})
 }
 
+type slackSetupJSON struct {
+	Transport SlackTransport `json:"transport"`
+	EventsURL string         `json:"eventsUrl"`
+}
+
 type defaultsJSON struct {
-	Model      string   `json:"model"`
-	Tools      []string `json:"tools"`
-	KnownTools []string `json:"knownTools"`
-	Languages  []string `json:"languages"`
+	Slack      slackSetupJSON `json:"slack"`
+	Model      string         `json:"model"`
+	Tools      []string       `json:"tools"`
+	KnownTools []string       `json:"knownTools"`
+	Languages  []string       `json:"languages"`
 	// Prompts and FixedPrompts are by language.
 	Prompts      map[string]string `json:"prompts"`
 	FixedPrompts map[string]string `json:"fixedPrompts"`
@@ -92,6 +99,7 @@ func (s *Server) getDefaults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := defaultsJSON{
+		Slack: slackSetupJSON{Transport: s.cfg.Slack.Transport, EventsURL: s.cfg.Slack.EventsURL},
 		Model: nb.Model, Tools: nb.Tools, KnownTools: manage.KnownTools, Languages: manage.Languages,
 		Prompts: map[string]string{}, FixedPrompts: map[string]string{}, FixedVersion: manage.FixedVersion,
 	}
@@ -102,15 +110,29 @@ func (s *Server) getDefaults(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// tokensJSON are a bot's Slack credentials. Which are required depends on
+// the transport: the app-level token for Socket Mode, the signing secret
+// for the Events API. The other may be sent too, and is kept.
 type tokensJSON struct {
-	BotToken string `json:"botToken"`
-	AppToken string `json:"appToken"`
+	BotToken      string `json:"botToken"`
+	AppToken      string `json:"appToken"`
+	SigningSecret string `json:"signingSecret"`
 }
 
-// verify checks a pair of tokens with Slack. Its error is the client's to
-// fix, so it is a bad request.
+func (t tokensJSON) store() store.SlackTokens {
+	return store.SlackTokens{BotToken: t.BotToken, AppToken: t.AppToken, SigningSecret: t.SigningSecret}
+}
+
+// verify checks the credentials with Slack, as far as it can. Its error is
+// the client's to fix, so it is a bad request.
 func (s *Server) verify(ctx context.Context, t tokensJSON) (chat.Identity, error) {
-	c, err := s.cfg.NewChat(store.SlackTokens{BotToken: t.BotToken, AppToken: t.AppToken})
+	if s.cfg.Slack.Transport == HTTPEvents && t.SigningSecret == "" {
+		return chat.Identity{}, fmt.Errorf("%w: the signing secret is required: sibot takes Slack's events over HTTP", errBadRequest)
+	}
+	if s.cfg.Slack.Transport == SocketMode && t.AppToken == "" {
+		return chat.Identity{}, fmt.Errorf("%w: the app-level token is required: sibot takes Slack's events over Socket Mode", errBadRequest)
+	}
+	c, err := s.cfg.NewChat(t.store())
 	if err != nil {
 		return chat.Identity{}, fmt.Errorf("%w: %w", errBadRequest, err)
 	}
@@ -300,7 +322,7 @@ func (s *Server) createBot(w http.ResponseWriter, r *http.Request) {
 	}
 	// A bot whose resources failed partway is saved; finish setting it up so
 	// a retry (repair) is all that's left.
-	if serr := s.cfg.Store.SaveSlack(ctx, b.ID, slackApp(id), store.SlackTokens{BotToken: nb.Slack.BotToken, AppToken: nb.Slack.AppToken}); serr != nil {
+	if serr := s.cfg.Store.SaveSlack(ctx, b.ID, slackApp(id), nb.Slack.store()); serr != nil {
 		s.fail(w, r, serr)
 		return
 	}
@@ -509,12 +531,23 @@ func (s *Server) setSlackTokens(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	// An app-level token or signing secret left empty keeps the saved one,
+	// so switching transports needs only the new one.
+	if t.AppToken == "" || t.SigningSecret == "" {
+		if old, err := s.cfg.Store.GetSlackTokens(ctx, b.ID); err == nil {
+			t.AppToken = cmp.Or(t.AppToken, old.AppToken)
+			t.SigningSecret = cmp.Or(t.SigningSecret, old.SigningSecret)
+		} else if !errors.Is(err, store.ErrNotFound) {
+			s.fail(w, r, err)
+			return
+		}
+	}
 	id, err := s.verify(ctx, t)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	if err := s.cfg.Store.SaveSlack(ctx, b.ID, slackApp(id), store.SlackTokens{BotToken: t.BotToken, AppToken: t.AppToken}); err != nil {
+	if err := s.cfg.Store.SaveSlack(ctx, b.ID, slackApp(id), t.store()); err != nil {
 		s.fail(w, r, err)
 		return
 	}
@@ -537,7 +570,7 @@ func (s *Server) testSlackTokens(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	id, err := s.verify(r.Context(), tokensJSON{BotToken: tok.BotToken, AppToken: tok.AppToken})
+	id, err := s.verify(r.Context(), tokensJSON{BotToken: tok.BotToken, AppToken: tok.AppToken, SigningSecret: tok.SigningSecret})
 	if err != nil {
 		writeJSON(w, http.StatusOK, authJSON{OK: false, Error: err.Error()})
 		return

@@ -1,5 +1,6 @@
 // Package slack implements chat.Client on top of slack-go/slack, receiving
-// events over Socket Mode. It is the only package allowed to import the SDK.
+// events over Socket Mode or, with Config.Events, the Events API over HTTP.
+// It is the only package allowed to import the SDK.
 package slack
 
 import (
@@ -9,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/slack-go/slack"
 
@@ -21,8 +23,14 @@ type Config struct {
 	// BotToken is the Bot User OAuth Token (xoxb-), used for the Web API.
 	BotToken string
 	// AppToken is the App-Level Token (xapp-) with connections:write, used
-	// only to open the Socket Mode connection.
+	// only to open the Socket Mode connection: required without Events.
 	AppToken string
+	// SigningSecret verifies the Events API requests Slack signs for the
+	// app: required with Events.
+	SigningSecret string
+	// Events, when set, is where Run receives the app's events, over HTTP,
+	// instead of Socket Mode.
+	Events *Events
 
 	// APIURL overrides the Web API base URL, e.g. "http://127.0.0.1:1234/api/".
 	APIURL     string
@@ -33,6 +41,14 @@ type Config struct {
 type Client struct {
 	api *slack.Client
 	log *slog.Logger
+
+	appToken, signingSecret string
+	events                  *Events
+	// handle delivers an event while Run runs over HTTP, nil otherwise;
+	// inflight counts the deliveries Run waits for.
+	mu       sync.Mutex
+	handle   func(chat.Inbound)
+	inflight sync.WaitGroup
 
 	// Set by Run from auth.test before any event is handled. host is the
 	// workspace's, e.g. "sandbox.slack.com".
@@ -46,8 +62,15 @@ func New(cfg Config) (*Client, error) {
 	if err := checkToken("bot token", cfg.BotToken, "xoxb-", "Bot User OAuth Token on the OAuth & Permissions page"); err != nil {
 		return nil, err
 	}
-	if err := checkToken("app token", cfg.AppToken, "xapp-", "App-Level Token on the Basic Information page, with the connections:write scope"); err != nil {
-		return nil, err
+	if cfg.Events == nil || cfg.AppToken != "" {
+		if err := checkToken("app token", cfg.AppToken, "xapp-", "App-Level Token on the Basic Information page, with the connections:write scope"); err != nil {
+			return nil, err
+		}
+	}
+	if cfg.Events != nil || cfg.SigningSecret != "" {
+		if err := CheckSigningSecret(cfg.SigningSecret); err != nil {
+			return nil, err
+		}
 	}
 
 	opts := []slack.Option{slack.OptionAppLevelToken(cfg.AppToken)}
@@ -68,7 +91,33 @@ func New(cfg Config) (*Client, error) {
 	return &Client{
 		api: slack.New(cfg.BotToken, opts...),
 		log: log,
+
+		appToken: cfg.AppToken, signingSecret: cfg.SigningSecret, events: cfg.Events,
 	}, nil
+}
+
+// CheckSigningSecret checks the shape of a signing secret (Basic
+// Information → App Credentials). Slack can't be asked whether it is right:
+// a wrong one shows up as rejected requests.
+func CheckSigningSecret(s string) error {
+	switch {
+	case s == "":
+		return errors.New("slack signing secret is empty: want the Signing Secret from the Basic Information page (App Credentials)")
+	case strings.HasPrefix(s, "xoxb-"), strings.HasPrefix(s, "xapp-"):
+		return errors.New("slack signing secret looks like a token: want the Signing Secret from the Basic Information page (App Credentials), not a token")
+	case len(s) < 16 || len(s) > 128 || !alnum(s):
+		return errors.New("slack signing secret doesn't look like one: want the Signing Secret from the Basic Information page (App Credentials), letters and digits")
+	}
+	return nil
+}
+
+func alnum(s string) bool {
+	for _, r := range s {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') {
+			return false
+		}
+	}
+	return true
 }
 
 func checkToken(name, token, prefix, where string) error {

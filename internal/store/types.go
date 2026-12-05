@@ -104,12 +104,17 @@ type SlackApp struct {
 	TeamID, TeamName, TeamDomain string
 	BotUserID, BotUserName       string
 	AppID                        string
-	// Set by the store.
-	UpdatedAt time.Time
+	// Set by the store: when the tokens were saved, and which of the
+	// optional ones are.
+	UpdatedAt                     time.Time
+	AppTokenSet, SigningSecretSet bool
 }
 
+// SlackTokens are a bot's credentials. The bot token is always needed; the
+// app-level token only for Socket Mode, and the signing secret only for the
+// Events API over HTTP.
 type SlackTokens struct {
-	BotToken, AppToken string
+	BotToken, AppToken, SigningSecret string
 }
 
 // TokenAAD binds a sealed Slack token to its bot and field, so one can't be
@@ -120,9 +125,21 @@ func TokenAAD(botID, field string) string {
 
 // Token fields for TokenAAD.
 const (
-	FieldBotToken = "slack_bot_token"
-	FieldAppToken = "slack_app_token"
+	FieldBotToken      = "slack_bot_token"
+	FieldAppToken      = "slack_app_token"
+	FieldSigningSecret = "slack_signing_secret"
 )
+
+// CheckSlack is SaveSlack's validation, shared by the implementations.
+func CheckSlack(app SlackApp, tok SlackTokens) error {
+	if app.AppID == "" || tok.BotToken == "" {
+		return fmt.Errorf("the app ID and the bot token are required")
+	}
+	if tok.AppToken == "" && tok.SigningSecret == "" {
+		return fmt.Errorf("an app-level token or a signing secret is required")
+	}
+	return nil
+}
 
 // Channel is a channel the bot answers in. Name is for display only, as of
 // when it was saved.

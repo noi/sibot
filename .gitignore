@@ -33,3 +33,10 @@ CLAUDE.local.md
 web/node_modules/
 web/dist/*
 !web/dist/.gitkeep
+
+# OpenTofu (deploy/): the lock file is committed, the rest isn't
+deploy/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example

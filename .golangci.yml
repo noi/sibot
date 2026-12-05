@@ -27,3 +27,10 @@ linters:
               desc: go through internal/store
             - pkg: modernc.org/sqlite
               desc: go through internal/store
+        no-firestore-outside-its-store:
+          files:
+            - "$all"
+            - "!**/internal/store/firestore/**"
+          deny:
+            - pkg: cloud.google.com/go/firestore
+              desc: go through internal/store

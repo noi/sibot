@@ -29,7 +29,7 @@ import (
 	"github.com/noi/sibot/internal/repos"
 	"github.com/noi/sibot/internal/secret"
 	"github.com/noi/sibot/internal/store"
-	"github.com/noi/sibot/internal/store/sqlite"
+	"github.com/noi/sibot/internal/store/backend"
 	"github.com/noi/sibot/web"
 )
 
@@ -40,7 +40,9 @@ commands:
   keygen  print a new master key, or write it to a new file with -o path
 
 run flags (each also read from the environment variable shown):
-  -db path          SQLite database, created if missing (SIBOT_DB, default sibot.db)
+  -db url           the database (SIBOT_DB, default sibot.db): a SQLite file,
+                    created if missing (a path, or sqlite:///path), or Firestore
+                    (firestore://<project> or firestore://<project>/<database>)
   -admin-addr addr  where the admin UI listens; loopback only
                     (SIBOT_ADMIN_ADDR, default 127.0.0.1:8484)
 
@@ -95,7 +97,7 @@ type runFlags struct {
 func parseRunFlags(args []string, getenv func(string) string) (runFlags, error) {
 	f := runFlags{db: or(getenv("SIBOT_DB"), defaultDB), adminAddr: or(getenv("SIBOT_ADMIN_ADDR"), defaultAdminAddr)}
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
-	fs.StringVar(&f.db, "db", f.db, "SQLite database")
+	fs.StringVar(&f.db, "db", f.db, "database: a SQLite path, sqlite:///path or firestore://<project>[/<database>]")
 	fs.StringVar(&f.adminAddr, "admin-addr", f.adminAddr, "admin UI address (loopback only)")
 	if err := fs.Parse(args); err != nil {
 		return runFlags{}, err
@@ -126,11 +128,26 @@ func runCmd(ctx context.Context, args []string, getenv func(string) string) erro
 		return errors.New("ANTHROPIC_API_KEY is not set")
 	}
 	log := slog.Default()
-	st, err := sqlite.Open(ctx, sqlite.Config{Path: f.db, Key: key, Exclusive: true, Logger: log})
+	st, err := backend.Open(ctx, f.db, backend.Options{Key: key, Exclusive: true, Logger: log})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = st.Close() }()
+	lease, err := st.AcquireLease(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lease.Release(context.WithoutCancel(ctx)) }()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-lease.Lost():
+			log.ErrorContext(ctx, "sibot: lost the lease to run the bots; stopping")
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
 	ln, err := net.Listen("tcp", f.adminAddr)
 	if err != nil {
 		return err

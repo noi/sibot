@@ -4,6 +4,8 @@ import (
 	_ "embed"
 	"slices"
 	"strings"
+
+	"github.com/noi/sibot/internal/store"
 )
 
 // A bot's system prompt on the API is its own part followed by sibot's fixed
@@ -81,7 +83,7 @@ var KnownTools = []string{"bash", "read", "write", "edit", "glob", "grep", "web_
 const separator = "\n\n"
 
 // composePrompt is the system prompt sent to the API.
-func composePrompt(botPart, lang string) string {
+func composePrompt(botPart, lang string, _ store.GCPSettings) string {
 	fixed := FixedPart(FixedVersion, lang)
 	botPart = strings.TrimSpace(botPart)
 	if botPart == "" {

@@ -250,3 +250,87 @@ type Repository struct {
 	// MountPath is empty for /workspace/<name>.
 	MountPath string
 }
+
+// GCPSettings are how a bot investigates Google Cloud: the service account
+// it acts as, and which services it may call. What a service's settings mean
+// is internal/gcpaccess's catalog's business; the store keeps them as they
+// are.
+type GCPSettings struct {
+	// ServiceAccount is the email of the investigation service account
+	// sibot impersonates for the bot; empty for none.
+	ServiceAccount string
+	// Services are by catalog key. A turned-off service keeps its settings.
+	Services map[string]GCPService
+}
+
+type GCPService struct {
+	Enabled bool
+	// Settings are by the catalog's field key; a single value is a list
+	// of one.
+	Settings map[string][]string
+}
+
+// AnyEnabled reports whether any service is on.
+func (s GCPSettings) AnyEnabled() bool {
+	for _, svc := range s.Services {
+		if svc.Enabled {
+			return true
+		}
+	}
+	return false
+}
+
+// GCP is a bot's Google Cloud access as saved.
+type GCP struct {
+	GCPSettings
+	// VaultID and CredentialID are the bot's vault and the credential in
+	// it that holds the token; empty when not made (the credential exists
+	// only while a service is on). Saved with SaveGCPResources.
+	VaultID, CredentialID string
+	// CheckRequestedAt is when a permission check was last asked for; the
+	// process running the bots answers it with SaveGCPCheck.
+	CheckRequestedAt time.Time
+	// RevokedAt is when access was last narrowed (a service turned off, or
+	// the service account replaced): turns that began before it ran with
+	// access they no longer have.
+	RevokedAt time.Time
+	UpdatedAt time.Time
+}
+
+// CheckPending reports whether a check was asked for after c answered the
+// last one.
+func (g GCP) CheckPending(c GCPCheck) bool {
+	return g.CheckRequestedAt.After(c.RequestedAt)
+}
+
+// GCPCheck is what the process running the bots found about a bot's
+// service account: whether it holds what the enabled services need, and
+// nothing the disabled ones would.
+type GCPCheck struct {
+	// RequestedAt is the GCP.CheckRequestedAt the check answers.
+	RequestedAt time.Time
+	// CheckedAt is set by the store; zero when no check ran yet.
+	CheckedAt time.Time
+	// Error says why the check couldn't run at all, such as a token that
+	// couldn't be minted.
+	Error    string
+	Findings []GCPFinding
+	// TurnError is why the token couldn't be minted before the bot's last
+	// turn that tried, empty once one succeeds. Saved with
+	// SaveGCPTurnError, apart from the rest.
+	TurnError   string
+	TurnErrorAt time.Time
+}
+
+// GCPFinding is the check of one resource named in a service's settings.
+type GCPFinding struct {
+	Service, Field, Resource string
+	// Missing are the permissions an enabled service needs and the service
+	// account lacks.
+	Missing []string `json:",omitempty"`
+	// Unneeded are the permissions a disabled service would use and the
+	// service account still holds.
+	Unneeded []string `json:",omitempty"`
+	// Error says why the resource couldn't be checked.
+	Error string `json:",omitempty"`
+}

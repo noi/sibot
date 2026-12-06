@@ -33,7 +33,8 @@ var _ store.Store = (*Store)(nil)
 // The collections. Indexes the queries need are in deploy/ (and listed in
 // the README); the emulator doesn't need them.
 const (
-	// bots/{botID}: a bot, with its channel, user and repository lists.
+	// bots/{botID}: a bot, with its channel, user and repository lists and
+	// its Google Cloud access.
 	// Deleted bots stay, marked deleted.
 	colBots = "bots"
 	// bots/{botID}/agentVersions/{version}
@@ -48,6 +49,9 @@ const (
 	colThreads = "threads"
 	// seenEvents/{botID}:{eventID}, deleted by a TTL policy on expireAt.
 	colSeenEvents = "seenEvents"
+	// gcpChecks/{botID}: what the process running the bots found about the
+	// bot's service account; apart from bots/, as botStatus/ is.
+	colGCPChecks = "gcpChecks"
 	// config/settings and config/githubApp
 	colConfig = "config"
 	// leases/bots: who runs the bots.

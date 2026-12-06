@@ -40,6 +40,9 @@ func (s *Server) routes() {
 	m.HandleFunc("PUT /api/bots/{id}/agent/pin", s.pinAgentVersion)
 	m.HandleFunc("PUT /api/bots/{id}/environment/networking", s.setNetworking)
 	m.HandleFunc("PUT /api/bots/{id}/memory", s.setMemory)
+	m.HandleFunc("GET /api/bots/{id}/gcp", s.getGCP)
+	m.HandleFunc("PUT /api/bots/{id}/gcp", s.setGCP)
+	m.HandleFunc("POST /api/bots/{id}/gcp/check", s.checkGCP)
 
 	m.HandleFunc("GET /api/threads", s.listThreads)
 	m.HandleFunc("POST /api/threads/{session}/archive", s.archiveThread)

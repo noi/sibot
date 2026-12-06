@@ -304,7 +304,7 @@ func TestSplitPrompt(t *testing.T) {
 			t.Errorf("splitPrompt(%.20q) = %.20q, %d, %q; want %.20q, %d, %q", tt.system, bot, v, lang, tt.bot, tt.version, tt.lang)
 		}
 	}
-	if composePrompt("", "en") != fixed || composePrompt("", "ja") != ja {
+	if composePrompt("", "en", store.GCPSettings{}) != fixed || composePrompt("", "ja", store.GCPSettings{}) != ja {
 		t.Error("composePrompt with an empty bot part isn't the fixed part alone")
 	}
 }

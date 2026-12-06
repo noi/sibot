@@ -185,7 +185,7 @@ func (s *Store) DeleteBot(ctx context.Context, id string) error {
 		if err := expectOne(res, err, "mark deleted"); err != nil {
 			return err
 		}
-		for _, table := range []string{"bot_slack", "bot_channels", "bot_users", "bot_repositories"} {
+		for _, table := range []string{"bot_slack", "bot_channels", "bot_users", "bot_repositories", "bot_gcp", "bot_gcp_check"} {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE bot_id = ?`, id); err != nil {
 				return err
 			}

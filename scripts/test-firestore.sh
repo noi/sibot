@@ -5,7 +5,8 @@
 #
 # The emulator is gcloud's if gcloud is installed, else the jar that
 # `npx firebase-tools setup:emulators:firestore` downloads (FIRESTORE_EMULATOR_JAR
-# names another). Either needs Java 21 or newer: java on PATH, or JAVA.
+# names another). The jar needs Java 21 or newer (java on PATH, or JAVA);
+# gcloud's current emulator 25 or newer, from PATH.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."

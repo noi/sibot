@@ -56,7 +56,9 @@ type Config struct {
 	Sessions Sessions
 	// Repos mounts a bot's GitHub repositories; nil, or a nil result,
 	// mounts none.
-	Repos  func(botID string) bot.Repos
+	Repos func(botID string) bot.Repos
+	// GCP keeps a bot's Google Cloud token fresh; nil gives none.
+	GCP    func(botID string) bot.GCP
 	Logger *slog.Logger
 	// A bot whose connection fails is restarted after a delay that doubles
 	// from MinBackoff up to MaxBackoff.
@@ -478,6 +480,9 @@ func (f *Fleet) runOnce(ctx context.Context, id string, r *runner) error {
 	}
 	if f.cfg.Repos != nil {
 		cfg.Repos = f.cfg.Repos(id)
+	}
+	if f.cfg.GCP != nil {
+		cfg.GCP = f.cfg.GCP(id)
 	}
 	if f.cfg.Bot != nil {
 		f.cfg.Bot(&cfg)

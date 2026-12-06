@@ -28,6 +28,7 @@ import (
 	"github.com/noi/sibot/internal/client/repo"
 	"github.com/noi/sibot/internal/client/repo/github"
 	"github.com/noi/sibot/internal/fleet"
+	"github.com/noi/sibot/internal/gcpaccess"
 	"github.com/noi/sibot/internal/iap"
 	"github.com/noi/sibot/internal/manage"
 	"github.com/noi/sibot/internal/repos"
@@ -243,6 +244,9 @@ func serveCmd(ctx context.Context, cmd string, args []string, getenv func(string
 	cl := claude.New(ccfg)
 	gh := github.New(github.Config{BaseURL: getenv("SIBOT_GITHUB_API_URL")})
 	d := deps{store: st, api: cl, agent: cl, github: gh, log: log}
+	if cmd != "admin" {
+		d.gcpMint = gcp.Impersonator{Source: gcp.DefaultTokenSource(getenv)}
+	}
 	if sa := getenv("SIBOT_BOT_SERVICE_ACCOUNT"); sa != "" {
 		d.botPrincipal = "serviceAccount:" + sa
 	}
@@ -355,7 +359,10 @@ type deps struct {
 	iap *iap.Verifier
 	// botPrincipal is the IAM member the bot service runs as, when known.
 	botPrincipal string
-	log          *slog.Logger
+	// gcpMint mints the bots' Google Cloud tokens; only the process that
+	// runs the bots has one.
+	gcpMint gcpaccess.Minter
+	log     *slog.Logger
 	// fleet adjusts the fleet's config (tests shorten its intervals).
 	fleet func(*fleet.Config)
 	// leaseRetry is how often runBots tries for the lease while another
@@ -462,6 +469,10 @@ func runFleet(ctx context.Context, d deps) error {
 	fcfg := fleet.Config{
 		Store: d.store, Agent: d.agent, NewChat: d.newChat, Sessions: mg.SessionSpec, Logger: d.log,
 		Repos: func(id string) bot.Repos { return rp.ForBot(id) },
+	}
+	if d.gcpMint != nil {
+		rt := gcpaccess.NewRuntime(d.store, d.api, d.gcpMint, d.log)
+		fcfg.GCP = func(id string) bot.GCP { return rt.ForBot(id) }
 	}
 	if d.fleet != nil {
 		d.fleet(&fcfg)

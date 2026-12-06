@@ -72,8 +72,10 @@ type CreateSessionInput struct {
 	// session, on top of the store's name and description.
 	MemoryInstructions string
 	Repositories       []RepoResource
-	Metadata           map[string]string
-	Title              string
+	// VaultIDs are the vaults whose credentials the session may use.
+	VaultIDs []string
+	Metadata map[string]string
+	Title    string
 }
 
 type SessionStatus string

@@ -29,7 +29,7 @@ WEB_SRC := $(shell find web/src web/public -type f 2> /dev/null) \
 	web/tsconfig.app.json web/tsconfig.node.json
 
 .PHONY: help setup deploy teardown web build run bot admin dev-web storybook storybook-build keygen \
-	test test-firestore lint fmt check tofu-init tofu-plan tofu-apply logs clean
+	test probe-vault test-firestore lint fmt check tofu-init tofu-plan tofu-apply logs clean
 
 help: ## List the targets
 	@awk 'BEGIN { FS = ":.*## " } \
@@ -89,6 +89,9 @@ keygen: ## Write a new master key to SIBOT_MASTER_KEY_FILE; never overwrites
 
 test: ## Go tests (the Firestore ones are skipped; see test-firestore)
 	$(GO) test ./...
+
+probe-vault: ## Probe Vault credentials against the real API (needs ANTHROPIC_API_KEY; makes and deletes its own resources)
+	$(GO) test -tags live -run TestVaultProbe -v -count=1 -timeout 30m ./internal/client/agent/claude/
 
 test-firestore: ## Store tests against a Firestore emulator, started and stopped here
 	scripts/test-firestore.sh

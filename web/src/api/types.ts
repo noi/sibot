@@ -247,3 +247,67 @@ export interface Defaults {
   fixedPrompts: Record<PromptLanguage, string>
   fixedVersion: number
 }
+
+// A setting of a GCP service: the resources it reaches, each of which the
+// bot's service account must be granted role on.
+export interface GCPField {
+  key: string
+  // Takes a list, or one value.
+  multiple: boolean
+  // "project" for now.
+  resource: string
+  role: string
+  values: string[]
+}
+
+export interface GCPService {
+  key: string
+  host: string
+  enabled: boolean
+  fields: GCPField[]
+}
+
+// One resource the check found wrong: permissions an enabled service lacks,
+// or ones a disabled service still holds, or why it couldn't be checked.
+export interface GCPFinding {
+  service: string
+  field: string
+  resource: string
+  missing: string[]
+  unneeded: string[]
+  error: string
+}
+
+export interface GCPCheck {
+  // The bot service hasn't answered the last request yet.
+  pending: boolean
+  checkedAt: string | null
+  // Why the check couldn't run at all.
+  error: string
+  findings: GCPFinding[]
+  // Why the token couldn't be minted before the last turn; empty once one
+  // was.
+  turnError: string
+  turnErrorAt: string | null
+}
+
+export interface BotGCP {
+  // Empty for none.
+  serviceAccount: string
+  // In catalog order.
+  services: GCPService[]
+  // Other bots acting as the same service account.
+  sharedWith: { id: string; name: string }[]
+  // gcloud commands; empty without a service account.
+  commands: { setup: string[]; cleanup: string[] }
+  // false when the commands name YOUR_EMAIL for whoever runs sibot.
+  botPrincipalKnown: boolean
+  check: GCPCheck
+  // How many running turns a save stopped.
+  interrupted?: number
+}
+
+export interface GCPSettingsInput {
+  serviceAccount: string
+  services: Record<string, { enabled: boolean; settings: Record<string, string[]> }>
+}

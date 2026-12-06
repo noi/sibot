@@ -4,6 +4,8 @@
 import type {
   AgentVersion,
   Bot,
+  BotGCP,
+  GCPSettingsInput,
   Defaults,
   GitHubApp,
   GlobalSettings,
@@ -27,6 +29,8 @@ export interface Fixtures {
   githubApp: GitHubApp | null
   slackChannels: SlackChannels
   slackUsers: SlackUser[]
+  // By bot ID; a bot missing here has no Google Cloud settings.
+  gcp: Record<string, BotGCP>
 }
 
 const FIXED_VERSION = 3
@@ -358,6 +362,141 @@ export const slackUsers: SlackUser[] = [
   { id: "U0000000003", name: "kim", displayName: "Kim Placeholder" },
 ]
 
+// Google Cloud: what internal/admin's gcp.go would answer.
+
+export const INVESTIGATE_SA = "sibot-investigate@example-sa-project.iam.gserviceaccount.com"
+const BOT_SA = "sibot-bot@example-sibot-project.iam.gserviceaccount.com"
+
+const CATALOG = [
+  { key: "logging", host: "logging.googleapis.com", fields: [{ key: "projects", multiple: true, resource: "project", role: "roles/logging.viewer" }] },
+  {
+    key: "bigquery",
+    host: "bigquery.googleapis.com",
+    fields: [
+      { key: "job_project", multiple: false, resource: "project", role: "roles/bigquery.jobUser" },
+      { key: "data_projects", multiple: true, resource: "project", role: "roles/bigquery.dataViewer" },
+    ],
+  },
+]
+
+// gcpFrom builds the answer for saved settings, commands included.
+export function gcpFrom(in_: GCPSettingsInput, p: Partial<BotGCP> = {}): BotGCP {
+  const sa = in_.serviceAccount
+  const services = CATALOG.map((c) => ({
+    key: c.key,
+    host: c.host,
+    enabled: in_.services[c.key]?.enabled ?? false,
+    fields: c.fields.map((f) => ({ ...f, values: in_.services[c.key]?.settings[f.key] ?? [] })),
+  }))
+  const setup: string[] = []
+  if (sa) {
+    const [name, rest] = sa.split("@")
+    const project = rest.replace(".iam.gserviceaccount.com", "")
+    setup.push(`gcloud iam service-accounts create ${name} --project=${project} --display-name="sibot investigation"`)
+    for (const s of services.filter((s) => s.enabled))
+      for (const f of s.fields)
+        for (const v of f.values)
+          setup.push(`gcloud projects add-iam-policy-binding ${v} --member=serviceAccount:${sa} --role=${f.role} --condition=None`)
+    const member = p.botPrincipalKnown === false ? "user:YOUR_EMAIL" : `serviceAccount:${BOT_SA}`
+    setup.push(
+      `gcloud iam service-accounts add-iam-policy-binding ${sa} --project=${project} --member=${member} --role=roles/iam.serviceAccountTokenCreator`,
+    )
+  }
+  return {
+    serviceAccount: sa,
+    services,
+    sharedWith: [],
+    commands: { setup, cleanup: [] },
+    botPrincipalKnown: true,
+    check: { pending: false, checkedAt: null, error: "", findings: [], turnError: "", turnErrorAt: null },
+    ...p,
+  }
+}
+
+export const gcpOff = gcpFrom({ serviceAccount: "", services: {} })
+
+const bothOn: GCPSettingsInput = {
+  serviceAccount: INVESTIGATE_SA,
+  services: {
+    logging: { enabled: true, settings: { projects: ["example-app-prod", "example-app-stg"] } },
+    bigquery: { enabled: true, settings: { job_project: ["example-analytics"], data_projects: ["example-analytics", "example-app-prod"] } },
+  },
+}
+
+const checked = { pending: false, checkedAt: ago(5 * 60_000), error: "", findings: [], turnError: "", turnErrorAt: null }
+
+export const gcpOn = gcpFrom(bothOn, { check: checked })
+
+// BigQuery turned off, its roles still granted; Logging lacks a role on
+// one project.
+export const gcpFindings = gcpFrom(
+  { ...bothOn, services: { ...bothOn.services, bigquery: { ...bothOn.services.bigquery, enabled: false } } },
+  {
+    commands: {
+      setup: [],
+      cleanup: [
+        `gcloud projects remove-iam-policy-binding example-analytics --member=serviceAccount:${INVESTIGATE_SA} --role=roles/bigquery.jobUser`,
+        `gcloud projects remove-iam-policy-binding example-analytics --member=serviceAccount:${INVESTIGATE_SA} --role=roles/bigquery.dataViewer`,
+      ],
+    },
+    check: {
+      ...checked,
+      findings: [
+        {
+          service: "logging",
+          field: "projects",
+          resource: "example-app-stg",
+          missing: ["logging.logEntries.list"],
+          unneeded: [],
+          error: "",
+        },
+        {
+          service: "bigquery",
+          field: "job_project",
+          resource: "example-analytics",
+          missing: [],
+          unneeded: ["bigquery.jobs.create"],
+          error: "",
+        },
+        {
+          service: "bigquery",
+          field: "data_projects",
+          resource: "example-analytics",
+          missing: [],
+          unneeded: ["bigquery.datasets.get", "bigquery.tables.list", "bigquery.tables.getData"],
+          error: "",
+        },
+      ],
+    },
+  },
+)
+// The setup commands are the ones for what is on.
+gcpFindings.commands.setup = gcpFrom({
+  ...bothOn,
+  services: { logging: bothOn.services.logging },
+}).commands.setup
+
+export const gcpPending = gcpFrom(bothOn, { check: { ...checked, pending: true } })
+
+const denied =
+  "gcp: generate access token for " +
+  INVESTIGATE_SA +
+  ": 403 Forbidden: Permission 'iam.serviceAccounts.getAccessToken' denied on resource (or it may not exist)."
+
+export const gcpTokenFailing = gcpFrom(bothOn, {
+  check: { ...checked, error: denied, turnError: denied, turnErrorAt: ago(20 * 60_000) },
+})
+
+export const gcpShared = gcpFrom(bothOn, {
+  check: checked,
+  sharedWith: [
+    { id: STOPPED_ID, name: "ops-bot" },
+    { id: ERROR_ID, name: "broken-bot" },
+  ],
+})
+
+export const gcpLocal = gcpFrom(bothOn, { check: checked, botPrincipalKnown: false })
+
 export function fixtures(p: Partial<Fixtures> = {}): Fixtures {
   return {
     bots: [runningBot, stoppedBot, errorBot, incompleteBot],
@@ -367,6 +506,7 @@ export function fixtures(p: Partial<Fixtures> = {}): Fixtures {
     githubApp,
     slackChannels,
     slackUsers,
+    gcp: { [BOT_ID]: gcpOn },
     ...p,
   }
 }
@@ -392,3 +532,4 @@ export const LONG: Partial<Fixtures> = {
   },
   slackUsers: longBot.users.map((u) => ({ ...u, displayName: `${u.name} ${"Longname ".repeat(4)}`.trim() })),
 }
+

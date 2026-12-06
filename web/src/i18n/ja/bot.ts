@@ -124,4 +124,61 @@ export const bot: Record<string, string> = {
   "Only repositories the GitHub App is installed on are listed.":
     "GitHub App がインストールされたリポジトリだけが表示されます。",
   "GitHub App settings": "GitHub App の設定",
+
+  // gcp-tab
+  "Google Cloud": "Google Cloud",
+  "Couldn't load the Google Cloud settings": "Google Cloud の設定を読み込めませんでした",
+  Retry: "再試行",
+  Saved: "保存しました",
+  "Saved. Stopped {n} running turns, which said so in their threads.":
+    "保存しました。実行中のターンを {n} 件止め、それぞれのスレッドでそう伝えました。",
+  "Service account": "サービスアカウント",
+  "sibot impersonates it. Grant it read roles only, with the commands below.":
+    "sibot がこのアカウントになりすまします。下のコマンドで、読み取りのロールだけを付与してください。",
+  "Want name@project.iam.gserviceaccount.com.": "name@project.iam.gserviceaccount.com の形で入力してください。",
+  "Required to turn a service on.": "サービスをオンにするには必要です。",
+  "Not a project ID: {value}.": "プロジェクト ID ではありません: {value}",
+  "One project only.": "プロジェクトは 1 つだけです。",
+  "A project is listed twice.": "同じプロジェクトが 2 回あります。",
+  "Required while the service is on.": "サービスがオンの間は必要です。",
+  "Other bots use this service account": "ほかのボットもこのサービスアカウントを使っています",
+  "They see the same data as this bot:": "これらのボットは、このボットと同じデータを見られます:",
+  "On. Turning it off takes effect from each thread's next turn, and stops the turns running now.":
+    "オンです。オフにすると、各スレッドの次のターンから反映され、実行中のターンは止まります。",
+  "Off. Turning it on applies to new threads only.": "オフです。オンにすると、新しいスレッドにだけ反映されます。",
+  "Applies to new threads only: threads already going keep what they started with.":
+    "新しいスレッドにだけ反映されます。進行中のスレッドは、開始時の設定のままです。",
+  "Takes effect from each thread's next turn. Turns running now are stopped, and say so in their thread.":
+    "各スレッドの次のターンから反映されます。実行中のターンは止まり、そのスレッドでそう伝えます。",
+  "Projects to read logs in": "ログを読むプロジェクト",
+  "Job project, where queries run": "ジョブプロジェクト（クエリを実行する）",
+  "Data projects, whose tables it reads": "データプロジェクト（テーブルを読む）",
+  "Project IDs, separated by commas.": "プロジェクト ID をカンマ区切りで入力します。",
+  "A project ID.": "プロジェクト ID を 1 つ入力します。",
+  "Needs {role}.": "{role} が必要です。",
+  "The agent is told to set maximumBytesBilled (10 GB) on every query. The real cap is a per-user daily query quota on the job project; see the README.":
+    "エージェントには、すべてのクエリに maximumBytesBilled（10 GB）を付けるよう指示しています。本当の上限は、ジョブプロジェクトに設定するユーザーごとの 1 日あたりのクエリ割り当てです。README を参照してください。",
+  "Permission check": "権限のチェック",
+  "The bot service checks the service account when the settings change, when it starts, and when you ask: what the enabled services need, and what the disabled ones would no longer need.":
+    "設定の変更時、起動時、依頼したときに、ボットサービスがサービスアカウントをチェックします。オンのサービスに必要な権限と、オフのサービスにはもう要らない権限を確かめます。",
+  "Waiting for the bot service to check…": "ボットサービスのチェックを待っています…",
+  "Checked {ago}": "{ago}にチェック",
+  "Not checked yet": "まだチェックしていません",
+  "Check again": "再チェック",
+  "The last turn ran without a token": "直近のターンはトークンなしで実行されました",
+  "Couldn't check the service account": "サービスアカウントをチェックできませんでした",
+  "The service account holds what the enabled services need, and nothing the disabled ones would.":
+    "サービスアカウントは、オンのサービスに必要な権限を持ち、オフのサービスの権限は持っていません。",
+  Service: "サービス",
+  Project: "プロジェクト",
+  Found: "結果",
+  "Missing:": "不足:",
+  "Still held while the service is off:": "サービスがオフなのに残っている権限:",
+  "IAM setup": "IAM の設定",
+  "sibot never changes IAM. Run these yourself, as someone who can create service accounts and grant roles: create the account, grant it read roles on the enabled services' projects, and let the bot service mint its tokens (on this account only, not the whole project).":
+    "sibot が IAM を変更することはありません。サービスアカウントの作成とロールの付与ができるアカウントで、次のコマンドを自分で実行してください。アカウントを作り、オンのサービスのプロジェクトで読み取りのロールを付与し、ボットサービスがトークンを発行できるようにします（このアカウントに対してだけで、プロジェクト全体ではありません）。",
+  "Running locally: replace YOUR_EMAIL with the account of the Application Default Credentials that run sibot. On Cloud Run the command names the bot service's account.":
+    "ローカルで動かすときは、YOUR_EMAIL を sibot を動かす Application Default Credentials のアカウントに置き換えてください。Cloud Run では、コマンドにボットサービスのアカウントが入ります。",
+  "Copy all": "すべてコピー",
+  "Revoke what the disabled services no longer need": "オフのサービスにもう要らない権限を取り消す",
 }

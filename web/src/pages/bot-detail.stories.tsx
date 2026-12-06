@@ -1,7 +1,19 @@
 import preview from "../../.storybook/preview"
 import { reload } from "@/api/store"
 import { AppAt } from "@/stories/app-at"
-import { BOT_ID, ERROR_ID, INCOMPLETE_ID, LONG, LONG_ID, STOPPED_ID } from "@/stories/fixtures"
+import {
+  BOT_ID,
+  ERROR_ID,
+  gcpFindings,
+  gcpLocal,
+  gcpPending,
+  gcpShared,
+  gcpTokenFailing,
+  INCOMPLETE_ID,
+  LONG,
+  LONG_ID,
+  STOPPED_ID,
+} from "@/stories/fixtures"
 import { failingAfterFirst, failingApi, mockApi, pendingApi, serve } from "@/stories/handlers"
 
 const meta = preview.meta({
@@ -18,6 +30,42 @@ export const Environment = meta.story({ args: at(BOT_ID, "environment") })
 export const Memory = meta.story({ args: at(BOT_ID, "memory") })
 export const Repositories = meta.story({ args: at(BOT_ID, "repositories") })
 export const Access = meta.story({ args: at(BOT_ID, "access") })
+
+// Google Cloud: both services on and the check clean.
+export const GoogleCloud = meta.story({ args: at(BOT_ID, "gcp") })
+// No service account yet: the commands and check wait for one.
+export const GoogleCloudOff = meta.story({ args: at(STOPPED_ID, "gcp") })
+// Saved a moment ago; the bot service hasn't checked yet.
+export const GoogleCloudCheckPending = meta.story({
+  args: at(BOT_ID, "gcp"),
+  ...serve(() => mockApi({ gcp: { [BOT_ID]: gcpPending } })),
+})
+// A role missing for an enabled service, and roles still held for a
+// disabled one, with the commands that revoke them.
+export const GoogleCloudFindings = meta.story({
+  args: at(BOT_ID, "gcp"),
+  ...serve(() => mockApi({ gcp: { [BOT_ID]: gcpFindings } })),
+})
+// The bot service can't impersonate the account: the check and the last
+// turn both say why.
+export const GoogleCloudTokenFailing = meta.story({
+  args: at(BOT_ID, "gcp"),
+  ...serve(() => mockApi({ gcp: { [BOT_ID]: gcpTokenFailing } })),
+})
+// Two other bots act as the same account.
+export const GoogleCloudShared = meta.story({
+  args: at(BOT_ID, "gcp"),
+  ...serve(() => mockApi({ gcp: { [BOT_ID]: gcpShared } })),
+})
+// Run locally: the commands name a placeholder for whoever runs sibot.
+export const GoogleCloudLocal = meta.story({
+  args: at(BOT_ID, "gcp"),
+  ...serve(() => mockApi({ gcp: { [BOT_ID]: gcpLocal } })),
+})
+export const GoogleCloudLoadError = meta.story({
+  args: at(BOT_ID, "gcp"),
+  ...serve(() => [...failingApi(502, "store: database is locked", ["bots/:id/gcp"]), ...mockApi()]),
+})
 export const SlackApp = meta.story({ args: at(BOT_ID, "slack") })
 export const Others = meta.story({ args: at(BOT_ID, "others") })
 
@@ -72,5 +120,6 @@ export const LongEnvironment = meta.story({ args: at(LONG_ID, "environment"), ..
 export const LongMemory = meta.story({ args: at(LONG_ID, "memory"), ...long })
 export const LongRepositories = meta.story({ args: at(LONG_ID, "repositories"), ...long })
 export const LongAccess = meta.story({ args: at(LONG_ID, "access"), ...long })
+export const LongGoogleCloud = meta.story({ args: at(LONG_ID, "gcp"), ...long })
 export const LongSlackApp = meta.story({ args: at(LONG_ID, "slack"), ...long })
 export const LongOthers = meta.story({ args: at(LONG_ID, "others"), ...long })

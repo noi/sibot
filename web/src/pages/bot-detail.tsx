@@ -12,6 +12,7 @@ import { AuthTestCard, ManifestBox, TokenForm } from "@/components/app/slack"
 import { ThreadsTable } from "@/components/app/threads-table"
 import { AgentTab } from "@/components/bot/agent-tab"
 import { EnvironmentTab } from "@/components/bot/environment-tab"
+import { GCPTab } from "@/components/bot/gcp-tab"
 import { MemoryTab } from "@/components/bot/memory-tab"
 import { RepositoriesTab, RepositoryLabel } from "@/components/bot/repositories-tab"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -38,7 +39,7 @@ import { answersNoOne, consoleAgentUrl, formatDate, validateIdleArchive } from "
 import { actions, effectiveVersion, latestVersion, perform, useDB } from "@/api/store"
 import type { Bot } from "@/api/types"
 
-const TABS = ["overview", "agent", "environment", "memory", "repositories", "access", "slack", "others"] as const
+const TABS = ["overview", "agent", "environment", "memory", "repositories", "gcp", "access", "slack", "others"] as const
 
 export function BotDetailPage() {
   const { id } = useParams()
@@ -94,6 +95,7 @@ export function BotDetailPage() {
           <TabsTrigger value="repositories">
             {t("Repositories")} <Badge variant="secondary">{bot.repositories.length}</Badge>
           </TabsTrigger>
+          <TabsTrigger value="gcp">{t("Google Cloud")}</TabsTrigger>
           <TabsTrigger value="access">
             {t(ctx("bot tab", "Access"))}
             {(answersNoOne(bot).channels || answersNoOne(bot).users) && <CircleAlertIcon className="text-muted-foreground" />}
@@ -131,6 +133,9 @@ export function BotDetailPage() {
         </TabsContent>
         <TabsContent value="repositories">
           <RepositoriesTab bot={bot} />
+        </TabsContent>
+        <TabsContent value="gcp">
+          {bot.complete ? <GCPTab bot={bot} /> : <Unavailable bot={bot} />}
         </TabsContent>
         <TabsContent value="access" className="flex flex-col gap-6">
           <ChannelsCard key={`c-${bot.id}`} bot={bot} />

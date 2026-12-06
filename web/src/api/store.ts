@@ -8,7 +8,9 @@ import type {
   AllowedUser,
   AuthTest,
   Bot,
+  BotGCP,
   Defaults,
+  GCPSettingsInput,
   GitHubApp,
   GlobalSettings,
   Networking,
@@ -303,6 +305,9 @@ export const actions = {
     return putBot(await request<Bot>("PUT", bot(id, "/environment/networking"), n))
   },
 
+  getGCP: (id: string) => request<BotGCP>("GET", bot(id, "/gcp")),
+  setGCP: (id: string, g: GCPSettingsInput) => request<BotGCP>("PUT", bot(id, "/gcp"), g),
+  checkGCP: (id: string) => request<BotGCP>("POST", bot(id, "/gcp/check")),
   async updateMemory(id: string, m: { enabled: boolean; access: string; instructions: string }) {
     return putBot(await request<Bot>("PUT", bot(id, "/memory"), m))
   },

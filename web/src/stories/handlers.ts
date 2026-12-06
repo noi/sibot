@@ -10,15 +10,19 @@ import type {
   AllowedUser,
   AuthTest,
   Bot,
+  GCPSettingsInput,
   GitHubApp,
   GlobalSettings,
   Networking,
   RepositoryBinding,
   Scope,
 } from "@/api/types"
-import { fixtures, githubApp as exampleApp, makeBot, workspace, type Fixtures } from "./fixtures"
+import { fixtures, gcpFrom, gcpOff, githubApp as exampleApp, makeBot, workspace, type Fixtures } from "./fixtures"
 
 const api = (path: string) => `*/api/${path}`
+
+// How long the mock bot service takes to answer a GCP check.
+const CHECK_DELAY = 4000
 
 function notFound(what: string) {
   return HttpResponse.json({ error: `${what} not found` }, { status: 404 })
@@ -44,6 +48,7 @@ export function mockApi(p: Partial<Fixtures> = {}): HttpHandler[] {
     return HttpResponse.json(b)
   }
   const body = async <T>(r: Request) => (await r.json()) as T
+  const checkAsked = new Map<string, number>()
 
   return [
     http.get(api("bots"), () => HttpResponse.json(s.bots)),
@@ -149,6 +154,38 @@ export function mockApi(p: Partial<Fixtures> = {}): HttpHandler[] {
     http.put(api("bots/:id/memory"), async ({ params, request }) => {
       const m = await body<{ enabled: boolean; access: "read_write" | "read_only"; instructions: string }>(request)
       return patch(String(params.id), (b) => ({ memory: b.memory && { ...b.memory, ...m } }))
+    }),
+    http.get(api("bots/:id/gcp"), ({ params }) => {
+      const id = String(params.id)
+      if (!find(id)) return notFound("bot")
+      const g = s.gcp[id] ?? gcpOff
+      // The bot service answers a check a few seconds after it is asked.
+      if (g.check.pending && Date.now() - (checkAsked.get(id) ?? 0) > CHECK_DELAY) {
+        g.check = { ...g.check, pending: false, checkedAt: new Date().toISOString() }
+      }
+      return HttpResponse.json(g)
+    }),
+    http.put(api("bots/:id/gcp"), async ({ params, request }) => {
+      const id = String(params.id)
+      if (!find(id)) return notFound("bot")
+      const in_ = await body<GCPSettingsInput>(request)
+      const old = s.gcp[id] ?? gcpOff
+      const off = old.services.some((x) => x.enabled && !in_.services[x.key]?.enabled)
+      checkAsked.set(id, Date.now())
+      s.gcp[id] = gcpFrom(in_, {
+        sharedWith: old.sharedWith,
+        botPrincipalKnown: old.botPrincipalKnown,
+        check: { ...old.check, pending: in_.serviceAccount !== "" },
+      })
+      return HttpResponse.json({ ...s.gcp[id], interrupted: off ? 1 : 0 })
+    }),
+    http.post(api("bots/:id/gcp/check"), ({ params }) => {
+      const id = String(params.id)
+      const g = s.gcp[id]
+      if (!g) return notFound("bot")
+      checkAsked.set(id, Date.now())
+      g.check = { ...g.check, pending: true }
+      return HttpResponse.json(g)
     }),
     http.put(api("bots/:id/repositories"), async ({ params, request }) => {
       const { repositories } = await body<{ repositories: RepositoryBinding[] }>(request)

@@ -30,9 +30,11 @@ internal/client/chat/   chat interface and types
 internal/client/repo/   code host interface (GitHub Apps, installation tokens)
   github/               implementation, net/http and a hand-signed JWT
   fake/
-internal/client/gcp/    Google Cloud: the metadata server's identity token for workload identity federation, and
-                        Secret Manager; the only place allowed to import Google's API clients, apart from the
-                        Firestore store's
+internal/client/gcp/    Google Cloud: the metadata server's tokens, Secret Manager, minting tokens for another
+                        service account, and testIamPermissions; the only place allowed to import Google's API
+                        clients, apart from the Firestore store's
+internal/gcpaccess/     the catalog of Google Cloud services a bot can investigate; each turn's token and the
+                        permission check, in the process that runs the bots
 internal/iap/           verifies Identity-Aware Proxy's signed header, for the admin service on Cloud Run
 internal/repos/         the GitHub App and the repositories each bot mounts; mints and renews their tokens
 web/                    the admin UI (React)
@@ -124,8 +126,9 @@ JSON over HTTP under `/api/` (`internal/admin`), used by the admin UI. Changes m
 | `GET`, `PUT /api/settings`; `GET /api/defaults`; `POST /api/slack/verify` | global defaults; what a new bot starts with, and how sibot gets Slack's events (for the manifest); check tokens without saving |
 | `GET`, `PUT`, `DELETE /api/github/app`; `PUT …/app/key` | sibot's GitHub App with its installations as GitHub reports them (`null` until one is registered); register or replace it, replace its key, remove it. A key is checked with GitHub before it is saved; another App, or none, is refused (409) while a bot has repositories |
 | `PUT /api/bots/{id}/repositories` | the repositories a bot mounts, checked against the App's installations |
+| `GET`, `PUT /api/bots/{id}/gcp`; `POST …/gcp/check` | the bot's Google Cloud access with the last permission check and the gcloud commands; save it (`{"serviceAccount": …, "services": {"logging": {"enabled": true, "settings": {"projects": […]}}}}`); ask for a check |
 
-Changing networking, deleting a memory store and the GitHub App will be admin-only once there are roles (`admin.AdminOnly`).
+Changing networking or Google Cloud access, deleting a memory store and the GitHub App will be admin-only once there are roles (`admin.AdminOnly`).
 
 ### What a new bot starts with
 
@@ -144,6 +147,8 @@ A bot's system prompt is its own part, edited in the admin UI, followed by sibot
 
 The fixed part comes in English and Japanese (`fixed-vN.md`, `fixed-vN.ja.md`), with the same rules; the tag and attribute names stay in English. Which one a bot gets is the bot's own setting, its prompt language: the new bot form picks it (the admin UI's language at the time, by default) along with the starting prompt in that language (`default.md`, `default.ja.md`), and the agent tab can change it, which saves a new version. It never follows the language of whoever is using the admin UI, so another admin's save can't switch the rules the model gets. Bots made before the setting existed are English. Every new fixed part ships in every language.
 
+A bot with Google Cloud services on also gets, after the fixed part, a Google Cloud section and one per enabled service, naming the projects in its settings (`fixed-v2-gcp.md`, `fixed-v2-logging.md`, `fixed-v2-bigquery.md`). They belong to the fixed part: turning a service on or off makes a new agent version with or without its section, and a fixed part with every service off reads exactly as version 1.
+
 Each save makes a new agent version, made from the version the edit started from: if the agent changed meanwhile (another save, or an edit in the Console), the save fails instead of overwriting it. sibot remembers the versions it made, so one made in the Console is shown as such, as is one whose prompt no longer ends with a fixed part. A bot can pin a version or follow the latest.
 
 ### GitHub repositories
@@ -161,9 +166,50 @@ Bots are kept apart by their tokens, not by Apps: each token is limited by GitHu
 
 The App needs no webhook or callback URL; it needs the repository permissions **Contents** (read, or read and write) and **Metadata** (read), and nothing else.
 
+### Google Cloud investigation
+
+A bot can read Cloud Logging and BigQuery to investigate what it is asked about, each service turned on per bot in the admin UI's Google Cloud tab. (Cloud Storage will come the same way: a service is one entry in `internal/gcpaccess`'s catalog.)
+
+How it works, and why the token stays out of the agent's reach:
+
+- Each bot acts as an **investigation service account** of its own, which sibot impersonates (the IAM Credentials API's `generateAccessToken`). sibot stores only its email. Grant it read roles only: whatever the agent is talked into, it can do no more than the account may.
+- The bot's **vault** holds one environment-variable credential, `GCP_ACCESS_TOKEN`. The sandbox sees only a placeholder; Anthropic's egress proxy puts the real token in, and only on requests to the hosts of the bot's enabled services (`logging.googleapis.com`, `bigquery.googleapis.com`), which the bot's environment also allows. The agent calls the REST APIs with curl, as the fixed prompt tells it; there are no custom tools, and no gcloud or bq in the sandbox.
+- Only the **bot service** mints tokens: right before each turn, a token for the account with the enabled services' scopes, lasting **one hour**. A credential change reaches a session only at its next turn, so the token can't be renewed during a turn: a turn longer than an hour loses access, and the prompt tells the agent to report what it found so far and ask to be mentioned again. There is no time limit on turns otherwise. The admin service never mints a token.
+- Several bots may name the same account. The admin UI warns that they see the same data; it isn't an error.
+
+**Setting it up.** IAM is set up by hand: sibot never gets the right to change IAM, and needs nothing more in `deploy/` (the IAM Credentials and Resource Manager APIs are already enabled). Once you enter the account and the projects, the Google Cloud tab shows these commands filled in; in general they are:
+
+```sh
+# The account, in any project you like
+gcloud iam service-accounts create sibot-investigate --project=SA_PROJECT --display-name="sibot investigation"
+
+# Cloud Logging: on each project whose logs the bot reads
+gcloud projects add-iam-policy-binding LOG_PROJECT --member=serviceAccount:sibot-investigate@SA_PROJECT.iam.gserviceaccount.com --role=roles/logging.viewer --condition=None
+
+# BigQuery: jobUser on the project queries run in, dataViewer on each project whose tables it reads
+gcloud projects add-iam-policy-binding JOB_PROJECT --member=serviceAccount:sibot-investigate@SA_PROJECT.iam.gserviceaccount.com --role=roles/bigquery.jobUser --condition=None
+gcloud projects add-iam-policy-binding DATA_PROJECT --member=serviceAccount:sibot-investigate@SA_PROJECT.iam.gserviceaccount.com --role=roles/bigquery.dataViewer --condition=None
+
+# Let the bot service mint the account's tokens: on this account only, not the whole project
+gcloud iam service-accounts add-iam-policy-binding sibot-investigate@SA_PROJECT.iam.gserviceaccount.com --project=SA_PROJECT --member=serviceAccount:sibot-bot@SIBOT_PROJECT.iam.gserviceaccount.com --role=roles/iam.serviceAccountTokenCreator
+```
+
+On Cloud Run the bot service runs as `sibot-bot@<sibot project>.iam.gserviceaccount.com`, and the admin service knows it (`SIBOT_BOT_SERVICE_ACCOUNT`), so the last command comes filled in. Locally, sibot impersonates with your Application Default Credentials (`gcloud auth application-default login`), so the member is `user:<your email>`.
+
+Then, in the bot's Google Cloud tab: enter the account, turn on the services, give their projects (Cloud Logging: the projects to read logs in; BigQuery: the job project and the data projects), and save.
+
+**The permission check.** The bot service checks the account with `testIamPermissions` when it starts, when the settings are saved, and when you press "Check again": for each project in a service's settings, the permissions an enabled service needs and the account lacks, and the ones a disabled service would use and the account still holds (with the commands that revoke them). The admin service only asks, through the database, and shows the answer, as it does with each bot's running state. A token that couldn't be minted before a turn shows there too.
+
+**When changes take effect.**
+
+- Turning a service **on** applies to **new threads only**: the environment's allowed hosts and the agent version (with the service's prompt section) are what a session starts with.
+- Turning a service **off** takes effect from each thread's **next turn**: its host leaves the credential, or the credential is deleted when every service is off. A turn already running would keep the access it started with until it ends, so turning a service off (or replacing the account) also **stops the bot's running turns**, and each says in its thread that it stopped because Google Cloud access was turned off.
+
+**What BigQuery costs.** The prompt has the agent set `maximumBytesBilled` (10 GB) on every query, and dry-run large ones first. That is an instruction, not a limit the agent can't remove. The real cap is a **custom quota** on the job project: in the Google Cloud console, IAM & Admin → Quotas & system limits, filter for the BigQuery API's "Query usage per day per user", and set it to what a day of investigation may scan (the investigation account is the "user"). Queries over it fail until the next day.
+
 ### Deleting a bot
 
-Deleting a bot stops it and archives its open sessions, its agent and its environment. Its memory store is archived and kept, unless deleting it is asked for. The bot's tokens are forgotten; its threads stay in the database.
+Deleting a bot stops it and archives its open sessions, its agent and its environment, and deletes its vault. Its memory store is archived and kept, unless deleting it is asked for. The bot's tokens and Google Cloud settings are forgotten; its threads stay in the database. The investigation service account and its roles stay: remove them with gcloud if no other bot uses them.
 
 ## Claude API credentials
 
@@ -385,7 +431,7 @@ The Firestore store's tests (the conformance suite, and the lease and TTL tests 
 npx firebase-tools setup:emulators:firestore
 ```
 
-The emulator needs Java 21 or newer, as `java` on `PATH` or named by `JAVA` (for Homebrew's: `make test-firestore JAVA=/opt/homebrew/opt/openjdk@21/bin/java`).
+The emulator needs Java. The `firebase-tools` jar takes 21 or newer, as `java` on `PATH` or named by `JAVA` (for Homebrew's: `make test-firestore JAVA=/opt/homebrew/opt/openjdk@21/bin/java`). gcloud's current emulator takes 25 or newer, and only from `PATH` (for Homebrew's latest: `PATH="/opt/homebrew/opt/openjdk/bin:$PATH" make test-firestore`).
 
 For UI work, `make storybook` shows every screen without a running sibot: each story opens the whole admin UI at one page and state (a bot detail tab, an empty list, a load that never finishes, an API error, inputs long enough to break the layout), and [MSW](https://mswjs.io) answers its API calls from made-up data. The toolbar switches between Japanese and English and between light and dark; the viewport button tries phone widths. Saves go to an in-memory copy of the data that the next story starts afresh. `make storybook-build` writes the static Storybook to `web/storybook-static/`, and `make check` runs it so that a story that no longer compiles fails CI; `web/README.md` says where the stories and the mock data live.
 

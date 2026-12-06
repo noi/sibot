@@ -165,6 +165,9 @@ resource "google_cloud_run_v2_service" "admin" {
         for_each = merge(local.common_env, local.anthropic_env.admin, {
           SIBOT_PUBLIC_URL   = one(google_cloud_run_v2_service.bot[*].uri)
           SIBOT_IAP_AUDIENCE = "/projects/${data.google_project.this.number}/locations/${var.region}/services/${local.admin_service}"
+          # For the gcloud commands the admin UI shows: the bot service's
+          # account is the one that impersonates each bot's.
+          SIBOT_BOT_SERVICE_ACCOUNT = google_service_account.bot.email
         })
         content {
           name  = env.key

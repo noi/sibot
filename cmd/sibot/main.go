@@ -86,6 +86,10 @@ environment:
   SIBOT_PUBLIC_URL       with http, the bot service's public base URL (e.g.
                          https://sibot-bot-xyz.a.run.app): the admin UI puts
                          <url>/slack/events in each app's manifest
+  SIBOT_BOT_SERVICE_ACCOUNT
+                         the email of the service account the bot service
+                         runs as, for the gcloud commands the admin UI shows
+                         (set on Cloud Run; locally the commands name you)
 `
 
 func main() {
@@ -239,6 +243,9 @@ func serveCmd(ctx context.Context, cmd string, args []string, getenv func(string
 	cl := claude.New(ccfg)
 	gh := github.New(github.Config{BaseURL: getenv("SIBOT_GITHUB_API_URL")})
 	d := deps{store: st, api: cl, agent: cl, github: gh, log: log}
+	if sa := getenv("SIBOT_BOT_SERVICE_ACCOUNT"); sa != "" {
+		d.botPrincipal = "serviceAccount:" + sa
+	}
 	d.slackSetup = admin.SlackSetup{Transport: f.transport}
 	if f.publicURL != "" {
 		d.slackSetup.EventsURL = f.publicURL + slack.EventsPath
@@ -334,7 +341,7 @@ func slackClient(log *slog.Logger, events *slack.Events) func(store.SlackTokens)
 
 type deps struct {
 	store    store.Store
-	api      agent.Resources
+	api      manage.API
 	agent    agent.Client
 	github   repo.Client
 	newChat  func(store.SlackTokens) (chat.Client, error)
@@ -346,7 +353,9 @@ type deps struct {
 	slackSetup    admin.SlackSetup
 	// iap is set on Cloud Run: the admin service is reached through it.
 	iap *iap.Verifier
-	log *slog.Logger
+	// botPrincipal is the IAM member the bot service runs as, when known.
+	botPrincipal string
+	log          *slog.Logger
 	// fleet adjusts the fleet's config (tests shorten its intervals).
 	fleet func(*fleet.Config)
 	// leaseRetry is how often runBots tries for the lease while another
@@ -476,7 +485,7 @@ func serveAdmin(ctx context.Context, d deps) error {
 	srv := &http.Server{
 		Handler: admin.New(admin.Config{
 			Store: d.store, Manage: mg, Repos: rp, Agent: d.agent, NewChat: d.newChat, UI: ui, Logger: d.log,
-			Slack: d.slackSetup, IAP: d.iap,
+			Slack: d.slackSetup, IAP: d.iap, BotPrincipal: d.botPrincipal,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       time.Minute,

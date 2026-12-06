@@ -58,6 +58,7 @@ func Run(t *testing.T, nb NewBackend) {
 		{"Repositories", testRepositories},
 		{"Lease", testLease},
 		{"BotStatus", testBotStatus},
+		{"GCP", testGCP},
 		{"WatchChanges", testWatchChanges},
 		{"SharedData", testSharedData},
 	}

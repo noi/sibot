@@ -73,6 +73,10 @@ func testWatchChanges(t *testing.T, open Open) {
 	expect("SaveSlack", func() error {
 		return s.SaveSlack(ctx, b.ID, store.SlackApp{AppID: "A1"}, store.SlackTokens{BotToken: "xoxb-1", AppToken: "xapp-1"})
 	})
+	expect("SaveGCPSettings", func() error {
+		return s.SaveGCPSettings(ctx, b.ID, store.GCPSettings{ServiceAccount: "a@p-123456.iam.gserviceaccount.com"}, false)
+	})
+	expect("RequestGCPCheck", func() error { return s.RequestGCPCheck(ctx, b.ID) })
 	expect("SaveSettings", func() error {
 		return s.SaveSettings(ctx, store.Settings{ThreadIdleArchive: time.Hour, DefaultModel: "m"})
 	})

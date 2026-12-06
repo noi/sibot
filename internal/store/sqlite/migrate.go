@@ -195,10 +195,38 @@ INSERT INTO changes (id, version) VALUES (1, 0);
 	`
 ALTER TABLE bot_slack ADD COLUMN signing_secret BLOB;
 `,
+	// 7: each bot's Google Cloud access, and what the process running the
+	// bots last found about its service account. Check results are kept
+	// apart and out of changes, so writing them doesn't wake the watchers.
+	`
+CREATE TABLE bot_gcp (
+	bot_id             TEXT    PRIMARY KEY REFERENCES bots (id),
+	service_account    TEXT    NOT NULL DEFAULT '',
+	-- JSON: {"<service>": {"Enabled": bool, "Settings": {"<field>": [...]}}}
+	services           TEXT    NOT NULL DEFAULT '{}',
+	vault_id           TEXT    NOT NULL DEFAULT '',
+	credential_id      TEXT    NOT NULL DEFAULT '',
+	check_requested_at INTEGER,
+	revoked_at         INTEGER,
+	updated_at         INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE bot_gcp_check (
+	bot_id        TEXT    PRIMARY KEY,
+	requested_at  INTEGER,
+	checked_at    INTEGER,
+	error         TEXT    NOT NULL DEFAULT '',
+	-- JSON: [store.GCPFinding]
+	findings      TEXT    NOT NULL DEFAULT '[]',
+	turn_error    TEXT    NOT NULL DEFAULT '',
+	turn_error_at INTEGER
+) STRICT;
+` + changeTriggers("bot_gcp"),
 }
 
 // changeTriggers counts every insert, update and delete on the tables in
-// changes.version. Its output is part of migration 5, so it must not change.
+// changes.version. Its output is part of migrations 5 and 7, so it must not
+// change.
 func changeTriggers(tables ...string) string {
 	var b strings.Builder
 	for _, t := range tables {

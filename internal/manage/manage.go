@@ -18,6 +18,7 @@ import (
 
 	"github.com/noi/sibot/internal/bot"
 	"github.com/noi/sibot/internal/client/agent"
+	"github.com/noi/sibot/internal/gcpaccess"
 	"github.com/noi/sibot/internal/store"
 )
 
@@ -34,7 +35,19 @@ type Store interface {
 	RecordAgentVersion(ctx context.Context, botID string, v store.AgentVersion) error
 	ListAgentVersions(ctx context.Context, botID string) (map[int]store.AgentVersion, error)
 	GetSettings(ctx context.Context) (store.Settings, error)
+	GetGCP(ctx context.Context, botID string) (store.GCP, error)
+	ListGCP(ctx context.Context) (map[string]store.GCP, error)
+	SaveGCPSettings(ctx context.Context, botID string, set store.GCPSettings, revoke bool) error
+	SaveGCPResources(ctx context.Context, botID, vaultID, credentialID string) error
+	RequestGCPCheck(ctx context.Context, botID string) error
+	GetGCPCheck(ctx context.Context, botID string) (store.GCPCheck, error)
 	Bot(id string) store.BotStore
+}
+
+// API is the part of the Managed Agents API manage uses besides sessions.
+type API interface {
+	agent.Resources
+	agent.Vaults
 }
 
 var _ Store = store.Store(nil)
@@ -60,12 +73,12 @@ const (
 
 type Service struct {
 	store Store
-	api   agent.Resources
+	api   API
 	agent agent.Client
 	log   *slog.Logger
 }
 
-func New(st Store, api agent.Resources, ag agent.Client, log *slog.Logger) *Service {
+func New(st Store, api API, ag agent.Client, log *slog.Logger) *Service {
 	if log == nil {
 		log = slog.Default()
 	}
@@ -178,7 +191,7 @@ func (s *Service) ensure(ctx context.Context, b store.Bot, nb NewBot) (store.Bot
 		ref, found, err := s.api.FindAgentByName(ctx, agentName(b.ID))
 		made := false
 		if err == nil && !found {
-			ref, err = s.api.CreateAgent(ctx, agentDef(b, nb.Model, nb.Tools, nb.Prompt))
+			ref, err = s.api.CreateAgent(ctx, agentDef(b, nb.Model, nb.Tools, nb.Prompt, store.GCPSettings{}))
 			made = err == nil
 		}
 		if err != nil {
@@ -197,10 +210,10 @@ func (s *Service) ensure(ctx context.Context, b store.Bot, nb NewBot) (store.Bot
 	return b, nil
 }
 
-func agentDef(b store.Bot, model string, tools []string, prompt string) agent.AgentDef {
+func agentDef(b store.Bot, model string, tools []string, prompt string, gcp store.GCPSettings) agent.AgentDef {
 	def := agent.AgentDef{
 		Name: agentName(b.ID), Description: "sibot bot " + b.Name, Metadata: metadata(b.ID),
-		Model: model, System: composePrompt(prompt, b.PromptLanguage),
+		Model: model, System: composePrompt(prompt, b.PromptLanguage, gcp),
 	}
 	for _, t := range tools {
 		// sibot has no approval UI: a tool waiting for approval would stall
@@ -369,9 +382,13 @@ func (s *Service) SaveAgent(ctx context.Context, id string, e AgentEdit, base in
 	if e.Language != "" && !validLanguage(e.Language) {
 		return 0, fmt.Errorf("%w: language %q (one of %s)", ErrInvalid, e.Language, strings.Join(Languages, ", "))
 	}
+	g, err := s.store.GetGCP(ctx, id)
+	if err != nil {
+		return 0, err
+	}
 	oldLang := b.PromptLanguage
 	b.PromptLanguage = cmp.Or(e.Language, b.PromptLanguage)
-	ref, err := s.api.UpdateAgent(ctx, b.AgentID, agentDef(b, e.Model, e.Tools, e.Prompt), base)
+	ref, err := s.api.UpdateAgent(ctx, b.AgentID, agentDef(b, e.Model, e.Tools, e.Prompt, g.GCPSettings), base)
 	if err != nil {
 		return 0, err
 	}
@@ -425,7 +442,9 @@ func (s *Service) Networking(ctx context.Context, id string) (agent.Networking, 
 }
 
 // SetNetworking replaces the environment's network settings. New sessions
-// get them; running ones keep their sandbox.
+// get them; running ones keep their sandbox. The hosts of the bot's
+// enabled GCP services stay allowed whatever n says: the GCP settings own
+// them.
 func (s *Service) SetNetworking(ctx context.Context, id string, n agent.Networking) error {
 	if err := validateNetworking(n); err != nil {
 		return err
@@ -436,6 +455,14 @@ func (s *Service) SetNetworking(ctx context.Context, id string, n agent.Networki
 	}
 	if b.EnvironmentID == "" {
 		return ErrIncomplete
+	}
+	g, err := s.store.GetGCP(ctx, id)
+	if err != nil {
+		return err
+	}
+	n.AllowedHosts = gcpaccess.WithHosts(n.AllowedHosts, gcpaccess.Enabled(g.GCPSettings))
+	if err := validateNetworking(n); err != nil {
+		return err
 	}
 	_, err = s.api.UpdateEnvironment(ctx, b.EnvironmentID, agent.EnvironmentDef{
 		Name: envName(b.ID), Description: "sibot bot " + b.Name, Metadata: metadata(b.ID), Config: agent.CloudConfig(n),
@@ -467,9 +494,9 @@ func (s *Service) Memories(ctx context.Context, id string) ([]agent.Memory, erro
 	return s.api.ListMemories(ctx, b.MemoryStoreID)
 }
 
-// Delete archives the bot's sessions, agent and environment, and archives
-// its memory store, or deletes it when deleteMemory is set, then marks the
-// bot deleted. Stop the bot first. A failure leaves the bot in place, so
+// Delete archives the bot's sessions, agent and environment, deletes its
+// vault, and archives its memory store, or deletes it when deleteMemory is
+// set, then marks the bot deleted. Stop the bot first. A failure leaves the bot in place, so
 // Delete can be run again; resources already archived are skipped.
 func (s *Service) Delete(ctx context.Context, id string, deleteMemory bool) error {
 	b, err := s.store.GetBot(ctx, id)
@@ -496,6 +523,15 @@ func (s *Service) Delete(ctx context.Context, id string, deleteMemory bool) erro
 	}
 	if b.EnvironmentID != "" {
 		if err := s.api.ArchiveEnvironment(ctx, b.EnvironmentID); err != nil && !gone(err) {
+			return err
+		}
+	}
+	g, err := s.store.GetGCP(ctx, id)
+	if err != nil {
+		return err
+	}
+	if g.VaultID != "" {
+		if err := s.api.DeleteVault(ctx, g.VaultID); err != nil && !gone(err) {
 			return err
 		}
 	}

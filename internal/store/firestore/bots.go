@@ -31,6 +31,7 @@ type botDoc struct {
 	Channels            []listItem `firestore:"channels"`
 	Users               []listItem `firestore:"users"`
 	Repositories        []repoDoc  `firestore:"repositories"`
+	GCP                 *gcpDoc    `firestore:"gcp,omitempty"`
 	CreatedAt           time.Time  `firestore:"createdAt"`
 	UpdatedAt           time.Time  `firestore:"updatedAt"`
 	Deleted             bool       `firestore:"deleted"`
@@ -235,7 +236,11 @@ func (s *Store) DeleteBot(ctx context.Context, id string) error {
 			{Path: "channels", Value: []listItem{}},
 			{Path: "users", Value: []listItem{}},
 			{Path: "repositories", Value: []repoDoc{}},
+			{Path: "gcp", Value: fs.Delete},
 		}); err != nil {
+			return err
+		}
+		if err := tx.Delete(s.c.Collection(colGCPChecks).Doc(id)); err != nil {
 			return err
 		}
 		if err := tx.Delete(s.nameRef(d.Name)); err != nil {

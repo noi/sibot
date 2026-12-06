@@ -62,9 +62,10 @@ type Store interface {
 	// ErrNameTaken.
 	UpdateBot(ctx context.Context, b Bot) error
 	// DeleteBot marks the bot deleted and disabled, and forgets its Slack
-	// app and tokens, channels, users and repositories. Its threads and
-	// agent versions stay, so what it did can still be looked up, and its
-	// ID is never reused; its name and Slack app are free for another bot.
+	// app and tokens, channels, users, repositories and Google Cloud
+	// access. Its threads and agent versions stay, so what it did can still
+	// be looked up, and its ID is never reused; its name and Slack app are
+	// free for another bot.
 	DeleteBot(ctx context.Context, id string) error
 
 	// SaveResources records the bot's Claude resources. An empty ID leaves
@@ -149,6 +150,32 @@ type Store interface {
 	// ListRepositories returns the bot's repositories by full name.
 	ListRepositories(ctx context.Context, botID string) ([]Repository, error)
 
+	// GetGCP returns the bot's Google Cloud access; a bot that never saved
+	// any has the zero GCP.
+	GetGCP(ctx context.Context, botID string) (GCP, error)
+	// ListGCP returns the saved GCP of every bot that isn't deleted, by bot
+	// ID; bots that never saved any are left out.
+	ListGCP(ctx context.Context) (map[string]GCP, error)
+	// SaveGCPSettings replaces the bot's service account and services, and
+	// asks for a permission check (CheckRequestedAt). With revoke it also
+	// sets RevokedAt.
+	SaveGCPSettings(ctx context.Context, botID string, set GCPSettings, revoke bool) error
+	// SaveGCPResources replaces the IDs of the bot's vault and credential;
+	// an empty one is none.
+	SaveGCPResources(ctx context.Context, botID, vaultID, credentialID string) error
+	// RequestGCPCheck asks the process running the bots to check the bot's
+	// service account again.
+	RequestGCPCheck(ctx context.Context, botID string) error
+	// SaveGCPCheck records a check's result, replacing the last one but
+	// not the TurnError; the store sets CheckedAt. A deleted bot's is
+	// dropped (ErrNotFound).
+	SaveGCPCheck(ctx context.Context, botID string, c GCPCheck) error
+	// SaveGCPTurnError records why a turn's token couldn't be minted, or
+	// clears it with "", leaving the rest of the check as it is.
+	SaveGCPTurnError(ctx context.Context, botID, msg string) error
+	// GetGCPCheck returns the zero GCPCheck before anything is saved.
+	GetGCPCheck(ctx context.Context, botID string) (GCPCheck, error)
+
 	// SaveBotStatus records what the process running the bots says about
 	// one, replacing what it said before. The store sets ReportedAt, so a
 	// reader can tell a report that is no longer refreshed.
@@ -157,11 +184,12 @@ type Store interface {
 	// too.
 	ListBotStatus(ctx context.Context) (map[string]BotStatus, error)
 	// WatchChanges returns a channel that receives after the bots, their
-	// Slack apps and tokens, channels, users or repositories, the settings
-	// or the GitHub App may have changed, whether this process or another
-	// changed them. Threads, events and statuses don't count. Notifications
-	// are coalesced, may come late (by a second or so) and may be spurious;
-	// a reader re-reads what it needs. The channel is closed when ctx is
+	// Slack apps and tokens, channels, users, repositories or Google Cloud
+	// access (GCP check requests included), the settings or the GitHub App
+	// may have changed, whether this process or another changed them.
+	// Threads, events, statuses and GCP check results don't count.
+	// Notifications are coalesced, may come late (by a second or so) and
+	// may be spurious; a reader re-reads what it needs. The channel is closed when ctx is
 	// done.
 	WatchChanges(ctx context.Context) <-chan struct{}
 

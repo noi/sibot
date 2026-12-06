@@ -53,6 +53,7 @@ const (
 	ActionEditSettings     Action = "settings.edit"
 	ActionEditGitHubApp    Action = "github.app"
 	ActionEditRepositories Action = "bot.repositories"
+	ActionEditGCP          Action = "bot.gcp"
 )
 
 // AdminOnly are the actions only an admin will be allowed once there are
@@ -61,6 +62,7 @@ var AdminOnly = map[Action]bool{
 	ActionSetNetworking: true,
 	ActionDeleteMemory:  true,
 	ActionEditGitHubApp: true,
+	ActionEditGCP:       true,
 }
 
 type Config struct {
@@ -83,6 +85,10 @@ type Config struct {
 	// Slack is how the bots get Slack's events, for the manifest and for
 	// which tokens are required.
 	Slack SlackSetup
+	// BotPrincipal is the IAM member the bot service runs as
+	// ("serviceAccount:<email>"), for the gcloud commands shown; empty
+	// shows a placeholder.
+	BotPrincipal string
 	// StopWait bounds how long deleting a running bot waits for the fleet
 	// to stop it (DefaultStopWait when zero).
 	StopWait time.Duration

@@ -31,6 +31,7 @@ const (
 	msgSendFailed    = "⚠️ Couldn't send your message to the agent. Try again in a while."
 	msgEmpty         = "⚠️ The agent finished without writing a reply."
 	msgEnded         = "⚠️ This session has ended. Mention me to start a new one."
+	msgGCPRevoked    = "⚠️ Google Cloud access was turned off, so this turn was stopped. Mention me again to carry on without it."
 )
 
 func warning(r agent.StopReason) string {
@@ -91,6 +92,11 @@ func (b *Bot) runTurn(ctx context.Context, key store.ThreadKey, msgs []chat.Inbo
 		}
 		return b.formatMessages(ctx, tc, links, msgs)
 	}
+	// Access narrowed from here on stops this turn.
+	started := time.Now()
+	if b.gcp != nil {
+		b.gcp.BeforeTurn(ctx)
+	}
 	var text string
 	if active {
 		text = prompt(th.SeenTS, false)
@@ -146,10 +152,15 @@ func (b *Bot) runTurn(ctx context.Context, key store.ThreadKey, msgs []chat.Inbo
 
 	res := b.stream(events, r, notes)
 	stopRefresh()
+	// An interrupt ends the turn like any other, so the store says why.
+	revoked := res.ended != nil && b.gcp != nil && b.gcp.RevokedSince(ctx, started)
 	switch {
 	case res.ended != nil && res.ended.Reason.IsReply():
 		body := res.text()
-		if strings.TrimSpace(body) == "" {
+		switch {
+		case revoked:
+			body = strings.TrimSpace(body + "\n\n" + msgGCPRevoked)
+		case strings.TrimSpace(body) == "":
 			body = msgEmpty
 		}
 		finish(chat.Content{Markdown: body, Footer: footer(notes, &res.ended.Usage)})
@@ -161,6 +172,8 @@ func (b *Bot) runTurn(ctx context.Context, key store.ThreadKey, msgs []chat.Inbo
 				log.ErrorContext(ctx, "bot: mark thread archived", "err", err)
 			}
 			body = msgEnded
+		} else if revoked {
+			body = msgGCPRevoked
 		}
 		finish(chat.Content{Markdown: body, Footer: footer(notes, &res.ended.Usage)})
 	case res.failed != nil:
@@ -217,6 +230,7 @@ func (b *Bot) startSession(ctx context.Context, key store.ThreadKey, ch Channel,
 		MemoryAccess:       ch.Session.MemoryAccess,
 		MemoryInstructions: ch.Session.MemoryInstructions,
 		Repositories:       repos,
+		VaultIDs:           ch.Session.VaultIDs,
 		Metadata:           meta,
 		Title:              title,
 	})

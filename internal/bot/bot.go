@@ -60,6 +60,19 @@ type SessionSpec struct {
 	MemoryStoreID      string // empty for none
 	MemoryAccess       agent.MemoryAccess
 	MemoryInstructions string
+	// VaultIDs are the vaults whose credentials the session may use.
+	VaultIDs []string
+}
+
+// GCP keeps a bot's Google Cloud token fresh: it can't be renewed during a
+// turn, since a credential change reaches a session only at its next turn.
+type GCP interface {
+	// BeforeTurn puts a fresh token in the bot's credential, when it has
+	// one. A failure is reported elsewhere; the turn goes on without.
+	BeforeTurn(ctx context.Context)
+	// RevokedSince reports whether the bot's access was narrowed after t,
+	// which stops the turns running then.
+	RevokedSince(ctx context.Context, t time.Time) bool
 }
 
 const (
@@ -80,6 +93,8 @@ type Config struct {
 	AllUsers     bool
 	// Repos is nil for a bot without repositories.
 	Repos Repos
+	// GCP is nil for a bot that can't be given Google Cloud access.
+	GCP GCP
 	// RepoRefresh is how often a running turn renews its repository
 	// tokens. Defaults to 45 minutes.
 	RepoRefresh time.Duration
@@ -103,6 +118,7 @@ type Bot struct {
 	store       Store
 	settings    atomic.Pointer[settings]
 	repos       Repos
+	gcp         GCP
 	repoRefresh time.Duration
 	sweepInt    time.Duration
 	limiter     *limiter
@@ -127,6 +143,7 @@ func New(cfg Config) (*Bot, error) {
 		chat:        cfg.Chat,
 		store:       cfg.Store,
 		repos:       cfg.Repos,
+		gcp:         cfg.GCP,
 		repoRefresh: cfg.RepoRefresh,
 		sweepInt:    cfg.SweepInterval,
 		limiter:     &limiter{interval: cfg.UpdateInterval},

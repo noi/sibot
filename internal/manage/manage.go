@@ -268,6 +268,13 @@ func (s *Service) SessionSpec(ctx context.Context, id string) (bot.SessionSpec, 
 		return bot.SessionSpec{}, ErrIncomplete
 	}
 	spec := bot.SessionSpec{Agent: agent.AgentRef{ID: b.AgentID, Version: b.PinnedVersion}, EnvironmentID: b.EnvironmentID}
+	g, err := s.store.GetGCP(ctx, id)
+	if err != nil {
+		return bot.SessionSpec{}, err
+	}
+	if g.AnyEnabled() && g.CredentialID != "" {
+		spec.VaultIDs = []string{g.VaultID}
+	}
 	if b.Memory.Enabled {
 		spec.MemoryStoreID = b.MemoryStoreID
 		spec.MemoryAccess = agent.MemoryAccess(b.Memory.Access)
@@ -305,7 +312,8 @@ type AgentState struct {
 	FixedOutdated bool
 	// Language is the bot's prompt language.
 	Language string
-	// Fixed is the current fixed part in Language, shown read-only.
+	// Fixed is the current fixed part in Language, with the sections of the
+	// bot's enabled GCP services, shown read-only.
 	Fixed        string
 	FixedVersion int
 }
@@ -326,9 +334,14 @@ func (s *Service) Agent(ctx context.Context, id string) (AgentState, error) {
 	if err != nil {
 		return AgentState{}, err
 	}
+	g, err := s.store.GetGCP(ctx, id)
+	if err != nil {
+		return AgentState{}, err
+	}
+	fixed := fixedText(FixedVersion, b.PromptLanguage, g.GCPSettings)
 	st := AgentState{
 		ID: b.AgentID, Pinned: b.PinnedVersion, Language: b.PromptLanguage,
-		Fixed: FixedPart(FixedVersion, b.PromptLanguage), FixedVersion: FixedVersion,
+		Fixed: fixed, FixedVersion: FixedVersion,
 	}
 	for _, v := range api {
 		rec, by := ours[v.Version]
@@ -343,7 +356,9 @@ func (s *Service) Agent(ctx context.Context, id string) (AgentState, error) {
 		// Every version ships in every language, so the newest in the
 		// bot's language is FixedVersion. A version in another language
 		// (the setting changed without a save) counts as outdated too.
-		st.FixedOutdated = latest.FixedVersion != FixedVersion || latest.FixedLanguage != b.PromptLanguage
+		// So does one without the GCP sections the settings call for.
+		st.FixedOutdated = latest.FixedVersion != FixedVersion || latest.FixedLanguage != b.PromptLanguage ||
+			!strings.HasSuffix(strings.TrimSpace(latest.System), fixed)
 	}
 	return st, nil
 }

@@ -473,6 +473,19 @@ func runFleet(ctx context.Context, d deps) error {
 	if d.gcpMint != nil {
 		rt := gcpaccess.NewRuntime(d.store, d.api, d.gcpMint, d.log)
 		fcfg.GCP = func(id string) bot.GCP { return rt.ForBot(id) }
+		// The admin service asks for checks through the store; whoever
+		// runs the bots answers them, since only it mints tokens.
+		chk := &gcpaccess.Checker{Store: d.store, Mint: d.gcpMint, Test: gcp.ResourceManager{}, Logger: d.log}
+		cctx, stop := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			chk.Run(cctx, d.store)
+		}()
+		defer func() {
+			stop()
+			<-done
+		}()
 	}
 	if d.fleet != nil {
 		d.fleet(&fcfg)
